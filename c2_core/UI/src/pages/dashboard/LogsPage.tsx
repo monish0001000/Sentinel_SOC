@@ -160,7 +160,7 @@ const LogsPage = () => {
                   isLive ? "text-success" : "text-muted-foreground"
                 }`}
               >
-                {isLive ? "FIRESTORE LIVE" : selectedEndpoint ? selectedEndpoint.computedStatus.toUpperCase() : "NO ENDPOINTS"}
+                {isLive ? "LIVE STREAM" : selectedEndpoint ? selectedEndpoint.computedStatus.toUpperCase() : "NO ENDPOINTS"}
               </span>
             </div>
           </div>

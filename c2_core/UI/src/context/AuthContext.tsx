@@ -54,13 +54,13 @@ const AuthContext = createContext<AuthContextValue>({
   setPersistenceMode: async () => {},
   extendSession: () => {},
   signIn: async () => {
-    throw new Error("Firebase Authentication is not configured.");
+    throw new Error("Authentication service is not configured.");
   },
   register: async () => {
-    throw new Error("Firebase Authentication is not configured.");
+    throw new Error("Authentication service is not configured.");
   },
   changePassword: async () => {
-    throw new Error("Firebase Authentication is not configured.");
+    throw new Error("Authentication service is not configured.");
   },
   logout: async () => {},
 });
@@ -85,15 +85,15 @@ export function mapFirebaseAuthError(err: unknown): string {
     case "auth/requires-recent-login":
       return "Security check: please re-enter your current password to confirm this sensitive action.";
     case "auth/operation-not-allowed":
-      return "Email/Password sign-in is not enabled in Firebase Console → Authentication → Sign-in method.";
+      return "Email/Password sign-in is disabled in Console Authentication settings.";
     case "auth/configuration-not-found":
-      return "Firebase Authentication is not initialized yet in Firebase Console (click Get Started under Authentication).";
+      return "Cloud Authentication is not initialized yet.";
     case "auth/unauthorized-domain":
-      return `Domain ${window.location.hostname} is not listed in Firebase Console → Authentication → Settings → Authorized domains.`;
+      return `Domain ${window.location.hostname} is not authorized for operator sign-in.`;
     case "auth/too-many-requests":
       return "Too many failed attempts. Please wait a moment and try again.";
     case "auth/network-request-failed":
-      return "Network error while contacting Firebase Authentication. Check your internet connection.";
+      return "Network error while contacting the authentication service. Check your internet connection.";
     case "auth/user-disabled":
       return "This operator account has been disabled.";
     default:
@@ -262,7 +262,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     persistence?: AuthPersistenceMode
   ): Promise<User> => {
     if (!isFirebaseConfigured || !auth) {
-      throw new Error("Firebase Authentication is not configured for this deployment.");
+      throw new Error("Authentication service is not configured for this deployment.");
     }
     const mode = persistence ?? persistenceMode;
     localStorage.setItem(PERSISTENCE_KEY, mode);
@@ -279,7 +279,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const register = async (email: string, password: string): Promise<User> => {
     if (!isFirebaseConfigured || !auth) {
-      throw new Error("Firebase Authentication is not configured for this deployment.");
+      throw new Error("Authentication service is not configured for this deployment.");
     }
     clearExpiredReason();
     const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);

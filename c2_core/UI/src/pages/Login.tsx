@@ -36,7 +36,7 @@ const Login = () => {
 
     if (!isConfigured) {
       const msg =
-        "Firebase Authentication is not configured in this hosted build. Set VITE_FIREBASE_* environment variables and rebuild.";
+        "Cloud authentication is not configured in this hosted build. Set VITE_FIREBASE_* environment variables and rebuild.";
       setErrorBanner(msg);
       toast({
         title: "Authentication Unavailable",
@@ -101,20 +101,24 @@ const Login = () => {
         <div className="cyber-border bg-card/90 backdrop-blur-xl rounded-xl p-8">
           <div className="text-center mb-6">
             <motion.div
-              initial={{ scale: 0 }}
-              animate={{ scale: 1 }}
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
               transition={{ delay: 0.15, type: "spring" }}
-              className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 mb-4"
+              className="inline-block mb-4"
             >
-              <Shield className="w-8 h-8 text-primary" />
+              <img
+                src="/sentinel-logo.jpg"
+                alt="Sentinel SOC Logo"
+                className="w-24 h-24 rounded-2xl object-cover mx-auto shadow-lg border border-primary/30"
+              />
             </motion.div>
             <h1 className="text-2xl font-bold text-foreground">
               {mode === "signin" ? "Secure Access" : "Create Operator Account"}
             </h1>
             <p className="text-muted-foreground text-sm mt-2">
               {mode === "signin"
-                ? "Sign in with your Sentinel Firebase operator account"
-                : "Register a Firebase Authentication account for Sentinel SOC"}
+                ? "Sign in with your Sentinel SOC operator account"
+                : "Register an operator account for Sentinel SOC"}
             </p>
           </div>
 
@@ -158,13 +162,10 @@ const Login = () => {
               <Info className="w-5 h-5 text-destructive flex-shrink-0 mt-0.5" />
               <div className="text-xs text-foreground/85 space-y-1">
                 <p className="font-semibold text-destructive">
-                  Firebase Authentication Not Configured
+                  Authentication Service Not Configured
                 </p>
                 <p className="text-muted-foreground leading-relaxed">
-                  This hosted build does not have{" "}
-                  <code className="font-mono">VITE_FIREBASE_*</code> configuration
-                  variables set, and legacy local FastAPI login is disabled on
-                  Firebase Hosting.
+                  This hosted build does not have backend configuration variables set for operator authentication.
                 </p>
               </div>
             </div>
@@ -184,7 +185,7 @@ const Login = () => {
             <div className="flex items-start gap-3 p-3 rounded-md bg-warning/10 border border-warning/20 mb-5">
               <AlertTriangle className="w-5 h-5 text-warning flex-shrink-0 mt-0.5" />
               <p className="text-xs text-foreground/80">
-                Authorized personnel only. Protected by Firebase Auth &amp; automatic inactivity timeout.
+                Authorized personnel only. Protected by encrypted session auth &amp; inactivity auto-lock.
               </p>
             </div>
           )}
@@ -288,7 +289,7 @@ const Login = () => {
               ) : !isConfigured ? (
                 "Authentication Unavailable"
               ) : mode === "signin" ? (
-                "Sign In with Firebase"
+                "Sign In"
               ) : (
                 "Create Operator Account"
               )}
@@ -317,8 +318,8 @@ const Login = () => {
             }`}
           />
           {isConfigured
-            ? "Firebase Authentication ready (monix-soc)"
-            : "Firebase Authentication not configured (hosted preview)"}
+            ? "Sentinel Authentication ready"
+            : "Authentication preview mode"}
         </motion.div>
       </motion.div>
     </div>

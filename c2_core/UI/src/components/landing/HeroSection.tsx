@@ -19,7 +19,7 @@ export const HeroSection = () => {
       <div className="pointer-events-none absolute -right-32 top-72 h-96 w-96 rounded-full bg-cyan-100/60 blur-3xl" />
       <nav className="relative z-10 mx-auto flex max-w-7xl items-center justify-between rounded-2xl border border-white/80 bg-white/75 px-5 py-3 shadow-sm backdrop-blur-xl">
         <Link to="/" className="flex items-center gap-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-lg shadow-blue-500/20"><ShieldCheck className="h-5 w-5" /></span>
+          <img src="/sentinel-logo.jpg" alt="Sentinel SOC" className="h-10 w-10 rounded-xl object-cover shadow-lg shadow-blue-500/20" />
           <span className="text-lg font-extrabold tracking-tight text-slate-900">SENTINEL<span className="text-blue-600"> SOC</span><span className="ml-2 align-middle text-[9px] font-bold tracking-[.22em] text-slate-400">EDR CONSOLE</span></span>
         </Link>
         <div className="flex items-center gap-3">
@@ -51,7 +51,7 @@ export const HeroSection = () => {
           </div>
           <div className="mt-10 flex flex-wrap items-center gap-x-6 gap-y-3 text-xs font-medium text-slate-500">
             <span className="flex items-center gap-2"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Real endpoint telemetry</span>
-            <span className="flex items-center gap-2"><span className="h-1.5 w-1.5 rounded-full bg-blue-500" /> Firebase Spark-first design</span>
+            <span className="flex items-center gap-2"><span className="h-1.5 w-1.5 rounded-full bg-blue-500" /> Cloud-native architecture</span>
             <span className="flex items-center gap-2"><span className="h-1.5 w-1.5 rounded-full bg-slate-400" /> No synthetic security events</span>
           </div>
         </motion.div>

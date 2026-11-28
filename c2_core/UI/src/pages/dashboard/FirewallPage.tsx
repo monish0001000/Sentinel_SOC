@@ -264,7 +264,7 @@ const FirewallPage = () => {
                   disabled={submitting || !selectedEndpoint || Boolean(selectedEndpoint?.revoked)}
                   onClick={() =>
                     queuePolicy("isolate_host", {
-                      reason: "Emergency host containment (blocks non-agent traffic while preserving Firebase C2)",
+                      reason: "Emergency host containment (blocks non-agent traffic while preserving Sentinel C2)",
                     })
                   }
                   className="gap-1.5"

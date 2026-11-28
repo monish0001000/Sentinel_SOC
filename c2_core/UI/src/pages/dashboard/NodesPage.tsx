@@ -166,7 +166,7 @@ const NodesPage = () => {
       toast({
         title: nextRevoked ? "Endpoint paused / revoked" : "Endpoint resumed",
         description: nextRevoked
-          ? `${ep.hostname} is now blocked by Firestore rules from sending telemetry until resumed.`
+          ? `${ep.hostname} is now blocked by cloud security policy from sending telemetry until resumed.`
           : `${ep.hostname} can resume syncing telemetry and polling policies.`,
       });
     } catch (err: unknown) {
@@ -204,7 +204,7 @@ const NodesPage = () => {
       setConfirmRemoveId(null);
       toast({
         title: "Endpoint removed",
-        description: `${ep.hostname} and its telemetry/alerts/policies have been removed from Firestore.`,
+        description: `${ep.hostname} and its telemetry, alerts, and policies have been removed from Sentinel Console.`,
       });
     } catch (err: unknown) {
       toast({
@@ -539,7 +539,7 @@ const NodesPage = () => {
                   <code className="font-mono">SentinelAgent.apk</code> and generate an enrollment bundle.
                 </>
               ) : (
-                "Configure Firebase Authentication and Firestore environment variables to enroll and monitor endpoints."
+                "Configure cloud authentication and backend storage environment variables to enroll and monitor endpoints."
               )}
             </p>
           </div>

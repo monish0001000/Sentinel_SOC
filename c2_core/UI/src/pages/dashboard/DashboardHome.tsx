@@ -177,7 +177,7 @@ export default function DashboardHome() {
   const streamStatus = isFirebaseConfigured
     ? selectedEndpoint
       ? `${selectedEndpoint.hostname} (${selectedEndpoint.computedStatus.toUpperCase()})`
-      : "Firestore Ready"
+      : "Cloud Sync Ready"
     : connected
       ? "Connected"
       : "Not Connected";

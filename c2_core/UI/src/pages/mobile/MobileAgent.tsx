@@ -48,15 +48,15 @@ const MobileAgent = () => {
           <ul className="space-y-1.5 text-muted-foreground">
             <li className="flex items-center gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 text-primary flex-shrink-0" />
-              Sign in with Firebase Authentication in the SOC Console
+              Sign in to the Sentinel SOC Console
             </li>
             <li className="flex items-center gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 text-primary flex-shrink-0" />
-              Open Endpoints (EDR) and generate a 15-minute pairing bundle
+              Open Endpoints (EDR) and generate a pairing bundle
             </li>
             <li className="flex items-center gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 text-primary flex-shrink-0" />
-              Run the Windows agent service to stream genuine host metrics to Firestore
+              Run the Windows or Android agent to stream genuine host metrics to Sentinel Cloud
             </li>
           </ul>
         </div>

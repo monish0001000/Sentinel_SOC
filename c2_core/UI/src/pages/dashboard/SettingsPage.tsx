@@ -86,7 +86,7 @@ const SettingsPage = () => {
       setNewPassword("");
       toast({
         title: "Password updated",
-        description: "Your Firebase operator password was rotated successfully.",
+        description: "Your operator password was rotated successfully.",
       });
     } catch (err: unknown) {
       toast({
@@ -162,12 +162,12 @@ const SettingsPage = () => {
       });
       toast({
         title: "Private AI settings saved",
-        description: "Stored strictly in your owner-only Firestore settings (/users/{uid}/settings/ai).",
+        description: "Stored strictly in your private owner-only encrypted settings.",
       });
     } catch (err: unknown) {
       toast({
         title: "Save failed",
-        description: err instanceof Error ? err.message : "Firestore rules rejected write",
+        description: err instanceof Error ? err.message : "Cloud security policy rejected write",
         variant: "destructive",
       });
     } finally {
@@ -182,7 +182,7 @@ const SettingsPage = () => {
       await saveOwnerAiSettings(user.uid, null);
       setAiApiKey("");
       setAiTestResult(null);
-      toast({ title: "AI key removed", description: "Private AI integration cleared from Firestore." });
+      toast({ title: "AI key removed", description: "Private AI integration cleared from your profile." });
     } finally {
       setSavingAi(false);
     }
@@ -211,7 +211,7 @@ const SettingsPage = () => {
             <div>
               <h2 className="text-lg font-semibold text-foreground">Session Security &amp; Inactivity Lock</h2>
               <p className="text-xs text-muted-foreground">
-                Automatically expires your Firebase session across tabs and after browser sleep
+                Automatically expires your console session across tabs and after browser sleep
               </p>
             </div>
           </div>
@@ -289,7 +289,7 @@ const SettingsPage = () => {
           <div>
             <h2 className="text-lg font-semibold text-foreground">Rotate Operator Password</h2>
             <p className="text-xs text-muted-foreground">
-              Requires fresh re-authentication against Firebase Auth before updating credentials
+              Requires fresh re-authentication against your operator credentials before updating
             </p>
           </div>
         </div>
@@ -332,9 +332,9 @@ const SettingsPage = () => {
           <div className="flex items-center gap-3">
             <Brain className="w-5 h-5 text-primary" />
             <div>
-              <h2 className="text-lg font-semibold text-foreground">AI Analyst Provider (Owner-Only Firebase Rule)</h2>
+              <h2 className="text-lg font-semibold text-foreground">AI Analyst Provider (Private Owner-Only)</h2>
               <p className="text-xs text-muted-foreground">
-                Saved privately under <code className="font-mono">/users/{user?.uid?.slice(0, 8) || "uid"}/settings/ai</code> — unreadable by endpoints or other users, never committed to code.
+                Stored privately under your authenticated operator profile — unreadable by endpoints or other users, never committed to code.
               </p>
             </div>
           </div>

@@ -15,7 +15,7 @@ export const SystemStatusBanner = () => {
         <div className="flex items-center gap-2 text-foreground/85">
           <Cloud className="w-3.5 h-3.5 text-primary flex-shrink-0" />
           <span>
-            Hosted UI preview mode: Firebase project environment variables and real-time packet stream are not configured.
+            Hosted UI preview mode: cloud backend environment variables and real-time packet stream are not configured.
           </span>
         </div>
       </div>

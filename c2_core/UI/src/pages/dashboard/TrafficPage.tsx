@@ -181,7 +181,7 @@ const TrafficPage = () => {
                   isLive ? "bg-success animate-pulse" : "bg-muted-foreground"
                 )}
               />
-              {isLive ? "FIRESTORE LIVE" : endpoints.length > 0 ? "AWAITING HEARTBEAT" : "NO ENDPOINTS"}
+              {isLive ? "LIVE STREAM" : endpoints.length > 0 ? "AWAITING HEARTBEAT" : "NO ENDPOINTS"}
             </div>
           </div>
 

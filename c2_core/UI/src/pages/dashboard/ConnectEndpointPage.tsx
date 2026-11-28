@@ -100,8 +100,8 @@ const ConnectEndpointPage = () => {
   const handleGenerate = async () => {
     if (!isFirebaseConfigured || !user?.uid) {
       toast({
-        title: "Firebase Sign-In Required",
-        description: "Sign in with Firebase Authentication to generate an enrollment bundle.",
+        title: "Operator Sign-In Required",
+        description: "Sign in to the console to generate an enrollment bundle.",
         variant: "destructive",
       });
       return;
@@ -138,7 +138,7 @@ const ConnectEndpointPage = () => {
     } catch (err: unknown) {
       toast({
         title: "Enrollment Generation Failed",
-        description: err instanceof Error ? err.message : "Check Firestore rules and connectivity.",
+        description: err instanceof Error ? err.message : "Check cloud connectivity and permissions.",
         variant: "destructive",
       });
     } finally {

@@ -72,7 +72,7 @@ export const TopBar = ({ onMenuClick }: TopBarProps) => {
               <span className="font-mono">
                 {endpoints.length > 0
                   ? `${onlineCount}/${endpoints.length} endpoints online · ${socketCount} TCP sockets`
-                  : "Firestore connected · no endpoints enrolled"}
+                  : "Sentinel Cloud online · no endpoints enrolled"}
               </span>
             </>
           ) : (
@@ -115,7 +115,7 @@ export const TopBar = ({ onMenuClick }: TopBarProps) => {
           <div className="hidden sm:block max-w-[180px]">
             <p className="text-xs font-medium text-foreground truncate">{operatorLabel}</p>
             <p className="text-[10px] font-mono text-muted-foreground">
-              {user ? "Firebase Auth" : "Unauthenticated"}
+              {user ? "Verified Session" : "Unauthenticated"}
             </p>
           </div>
         </div>

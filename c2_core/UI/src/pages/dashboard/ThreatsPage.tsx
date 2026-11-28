@@ -136,7 +136,7 @@ const ThreatsPage = () => {
             <p className="text-xs mt-1">
               {isFirebaseConfigured
                 ? `No alerts reported yet by ${selectedEndpoint?.hostname || "this endpoint"}.`
-                : "Configure Firebase or connect a live stream to view alerts."}
+                : "Connect an enrolled endpoint or telemetry stream to view alerts."}
             </p>
           </div>
         ) : isFirebaseConfigured ? (

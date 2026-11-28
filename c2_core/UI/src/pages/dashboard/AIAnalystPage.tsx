@@ -48,7 +48,7 @@ const AIAnalystPage = () => {
       id: "welcome",
       role: "assistant",
       content:
-        "Hello! I'm Sentinel SOC Analyst, scoped to your live Firestore endpoints, hardware sensors, TCP sockets, and security alerts. Say hi, ask a general security question, or tap any quick check below.",
+        "Hello! I'm Sentinel SOC Analyst, scoped to your live endpoints, hardware sensors, TCP sockets, and security alerts. Say hi, ask a general security question, or tap any quick check below.",
       timestamp: new Date().toLocaleTimeString(),
     },
   ]);

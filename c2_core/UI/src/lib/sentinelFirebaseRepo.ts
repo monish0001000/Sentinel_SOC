@@ -169,7 +169,7 @@ export async function createEndpointEnrollment(
   ttlMinutes = 15
 ): Promise<{ pairingToken: string; expiresAt: Date; ownerUid: string }> {
   if (!db) {
-    throw new Error("Firebase Firestore is not configured.");
+    throw new Error("Sentinel backend storage is not configured.");
   }
   const safeTtlMinutes = Math.max(5, Math.min(43200, ttlMinutes));
   const pairingToken = generateRandomToken(24);
@@ -334,7 +334,7 @@ export async function createSafeFirewallPolicy(params: {
   ttlMinutes?: number;
 }): Promise<string> {
   if (!db) {
-    throw new Error("Firebase Firestore is not configured.");
+    throw new Error("Sentinel backend storage is not configured.");
   }
   const policyId = `pol_${Date.now()}_${generateRandomToken(4)}`;
   const expiresAt = new Date(Date.now() + (params.ttlMinutes ?? 60) * 60 * 1000);
@@ -399,7 +399,7 @@ export async function saveOwnerAiSettings(
   settings: OwnerAiSettingsRecord | null
 ): Promise<void> {
   if (!db) {
-    throw new Error("Firebase Firestore is not configured.");
+    throw new Error("Sentinel backend storage is not configured.");
   }
   const ref = doc(db, "users", ownerUid, "settings", "ai");
   if (!settings || !settings.apiKey.trim()) {
@@ -421,7 +421,7 @@ export async function setEndpointRevoked(
   revoked: boolean
 ): Promise<void> {
   if (!db) {
-    throw new Error("Firebase Firestore is not configured.");
+    throw new Error("Sentinel backend storage is not configured.");
   }
   await updateDoc(doc(db, "users", ownerUid, "endpoints", endpointId), { revoked });
 
@@ -457,7 +457,7 @@ export async function removeEndpointCompletely(
   hostname: string
 ): Promise<void> {
   if (!db) {
-    throw new Error("Firebase Firestore is not configured.");
+    throw new Error("Sentinel backend storage is not configured.");
   }
 
   for (const sub of ["alerts", "telemetry", "policies", "policyAcks"]) {
@@ -505,7 +505,7 @@ export async function acknowledgeEndpointAlert(
   alertId: string
 ): Promise<void> {
   if (!db) {
-    throw new Error("Firebase Firestore is not configured.");
+    throw new Error("Sentinel backend storage is not configured.");
   }
   await updateDoc(
     doc(db, "users", ownerUid, "endpoints", endpointId, "alerts", alertId),
