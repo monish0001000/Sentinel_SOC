@@ -63,15 +63,15 @@ export const Sidebar = ({ mobileOpen = false, onClose }: SidebarProps) => {
   const renderContent = (isMobile: boolean) => (
     <div className="h-full flex flex-col bg-sidebar border-r border-sidebar-border">
       {/* Header */}
-      <div className="h-16 flex items-center justify-between px-4 border-b border-sidebar-border">
-        <div className="flex items-center gap-3 overflow-hidden">
+      <div className="h-16 flex items-center justify-between px-3 border-b border-sidebar-border">
+        <div className="flex items-center gap-2.5 min-w-0">
           <img
             src="/sentinel-logo.jpg"
             alt="Sentinel SOC"
-            className="w-9 h-9 rounded-lg object-cover border border-primary/30 shadow-sm flex-shrink-0"
+            className="w-8 h-8 rounded-lg object-cover border border-primary/30 shadow-sm flex-shrink-0"
           />
           {(!collapsed || isMobile) && (
-            <span className="font-bold text-foreground tracking-wider whitespace-nowrap">
+            <span className="font-bold text-sm text-foreground tracking-wide whitespace-nowrap truncate">
               SENTINEL <span className="text-primary text-xs">SOC</span>
             </span>
           )}
