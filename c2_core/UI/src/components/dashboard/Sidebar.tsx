@@ -66,9 +66,9 @@ export const Sidebar = ({ mobileOpen = false, onClose }: SidebarProps) => {
       <div className="h-16 flex items-center justify-between px-3 border-b border-sidebar-border">
         <div className="flex items-center gap-2.5 min-w-0">
           <img
-            src="/sentinel-logo.jpg"
+            src="/sentinel-logo.png"
             alt="Sentinel SOC"
-            className="w-8 h-8 rounded-lg object-cover border border-primary/30 shadow-sm flex-shrink-0"
+            className="w-8 h-8 object-contain flex-shrink-0"
           />
           {(!collapsed || isMobile) && (
             <span className="font-bold text-sm text-foreground tracking-wide whitespace-nowrap truncate">

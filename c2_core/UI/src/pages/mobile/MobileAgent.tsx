@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { Shield, Laptop, WifiOff, ArrowRight, CheckCircle2 } from "lucide-react";
+import { Laptop, WifiOff, ArrowRight, CheckCircle2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CyberBackground } from "@/components/ui/CyberBackground";
 
@@ -11,9 +11,11 @@ const MobileAgent = () => {
       <div className="relative z-10 w-full max-w-lg cyber-border bg-card/90 backdrop-blur-xl rounded-xl p-8 space-y-6">
         <div className="flex items-center justify-between border-b border-border/60 pb-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-primary/10 border border-primary/30 flex items-center justify-center">
-              <Shield className="w-5 h-5 text-primary" />
-            </div>
+            <img
+              src="/sentinel-logo.png"
+              alt="Sentinel SOC"
+              className="w-10 h-10 object-contain flex-shrink-0"
+            />
             <div>
               <h1 className="text-lg font-bold text-foreground">Sentinel Endpoint Agent</h1>
               <p className="text-xs font-mono text-muted-foreground">

@@ -19,7 +19,7 @@ export const HeroSection = () => {
       <div className="pointer-events-none absolute -right-32 top-72 h-96 w-96 rounded-full bg-cyan-100/60 blur-3xl" />
       <nav className="relative z-10 mx-auto flex max-w-7xl items-center justify-between rounded-2xl border border-white/80 bg-white/75 px-5 py-3 shadow-sm backdrop-blur-xl">
         <Link to="/" className="flex items-center gap-3">
-          <img src="/sentinel-logo.jpg" alt="Sentinel SOC" className="h-10 w-10 rounded-xl object-cover shadow-lg shadow-blue-500/20" />
+          <img src="/sentinel-logo.png" alt="Sentinel SOC" className="h-10 w-10 object-contain drop-shadow-sm" />
           <span className="text-lg font-extrabold tracking-tight text-slate-900">SENTINEL<span className="text-blue-600"> SOC</span><span className="ml-2 align-middle text-[9px] font-bold tracking-[.22em] text-slate-400">EDR CONSOLE</span></span>
         </Link>
         <div className="flex items-center gap-3">

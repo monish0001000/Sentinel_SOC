@@ -107,9 +107,9 @@ const Login = () => {
               className="inline-block mb-4"
             >
               <img
-                src="/sentinel-logo.jpg"
+                src="/sentinel-logo.png"
                 alt="Sentinel SOC Logo"
-                className="w-24 h-24 rounded-2xl object-cover mx-auto shadow-lg border border-primary/30"
+                className="w-24 h-24 object-contain mx-auto drop-shadow-md"
               />
             </motion.div>
             <h1 className="text-2xl font-bold text-foreground">
