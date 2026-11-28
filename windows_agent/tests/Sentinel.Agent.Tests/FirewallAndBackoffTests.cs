@@ -89,6 +89,85 @@ public sealed class FirewallAndBackoffTests
             ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10)
         };
         Assert.True(disabledMgr.ValidatePolicy(unenroll, "ep-1").Valid);
+
+        var lockScreen = new FirewallPolicy
+        {
+            PolicyId = "pol-6",
+            TargetEndpointId = "ep-1",
+            Action = "lock_screen",
+            Approved = true,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10)
+        };
+        Assert.True(disabledMgr.ValidatePolicy(lockScreen, "ep-1").Valid);
+
+        var cidrPolicy = new FirewallPolicy
+        {
+            PolicyId = "pol-7",
+            TargetEndpointId = "ep-1",
+            Action = "block_ip",
+            TargetIp = "203.0.113.0/24",
+            Direction = "Both",
+            Approved = true,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10)
+        };
+        Assert.True(mgr.ValidatePolicy(cidrPolicy, "ep-1").Valid);
+
+        var portPolicy = new FirewallPolicy
+        {
+            PolicyId = "pol-8",
+            TargetEndpointId = "ep-1",
+            Action = "block_port",
+            TargetPort = 445,
+            Protocol = "TCP",
+            Direction = "Inbound",
+            Approved = true,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10)
+        };
+        Assert.True(mgr.ValidatePolicy(portPolicy, "ep-1").Valid);
+
+        var badPort = new FirewallPolicy
+        {
+            PolicyId = "pol-9",
+            TargetEndpointId = "ep-1",
+            Action = "block_port",
+            TargetPort = 70000,
+            Protocol = "TCP",
+            Approved = true,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10)
+        };
+        Assert.False(mgr.ValidatePolicy(badPort, "ep-1").Valid);
+
+        var appPolicy = new FirewallPolicy
+        {
+            PolicyId = "pol-10",
+            TargetEndpointId = "ep-1",
+            Action = "block_app",
+            ProgramPath = @"C:\Users\Public\sample.exe",
+            Approved = true,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10)
+        };
+        Assert.True(mgr.ValidatePolicy(appPolicy, "ep-1").Valid);
+
+        var badApp = new FirewallPolicy
+        {
+            PolicyId = "pol-11",
+            TargetEndpointId = "ep-1",
+            Action = "block_app",
+            ProgramPath = @"C:\Users\Public\bad.exe & calc.exe",
+            Approved = true,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10)
+        };
+        Assert.False(mgr.ValidatePolicy(badApp, "ep-1").Valid);
+
+        var isolate = new FirewallPolicy
+        {
+            PolicyId = "pol-12",
+            TargetEndpointId = "ep-1",
+            Action = "isolate_host",
+            Approved = true,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10)
+        };
+        Assert.True(mgr.ValidatePolicy(isolate, "ep-1").Valid);
     }
 
     [Fact]

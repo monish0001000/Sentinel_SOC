@@ -43,6 +43,11 @@ public sealed class SystemTelemetryCollector
         var (diskPct, diskFreeGb, diskTotalGb) = CollectSystemDisk();
         var (osVersion, osBuild) = CollectWindowsVersion();
         var (txPerSec, rxPerSec, interfaces) = CollectNetwork(now);
+        var (batteryPct, isCharging, powerSource) = CollectPowerStatus();
+        var (camActive, camApp) = CollectCapabilityUsage("webcam");
+        var (micActive, micApp) = CollectCapabilityUsage("microphone");
+        var locationStatus = CollectLocationStatus();
+        var fwProfiles = CollectFirewallProfilesSummary();
 
         return new SystemTelemetrySnapshot
         {
@@ -65,6 +70,15 @@ public sealed class SystemTelemetryCollector
             UptimeSeconds = Environment.TickCount64 / 1000,
             ProcessCount = Process.GetProcesses().Length,
             FirewallEnabled = IsWindowsFirewallEnabled(),
+            BatteryPercent = batteryPct,
+            IsCharging = isCharging,
+            PowerSource = powerSource,
+            CameraInUse = camActive,
+            CameraApp = camApp,
+            MicrophoneInUse = micActive,
+            MicrophoneApp = micApp,
+            LocationStatus = locationStatus,
+            FirewallProfilesSummary = fwProfiles,
             NetworkBytesSentPerSec = txPerSec,
             NetworkBytesReceivedPerSec = rxPerSec,
             NetworkInterfaces = interfaces,
@@ -470,4 +484,166 @@ public sealed class SystemTelemetryCollector
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SYSTEM_POWER_STATUS
+    {
+        public byte ACLineStatus;
+        public byte BatteryFlag;
+        public byte BatteryLifePercent;
+        public byte SystemStatusFlag;
+        public int BatteryLifeTime;
+        public int BatteryFullLifeTime;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+
+    public static (int? BatteryPercent, bool? IsCharging, string PowerSource) CollectPowerStatus()
+    {
+        try
+        {
+            if (!GetSystemPowerStatus(out var s))
+                return (null, null, "Unknown");
+
+            bool noBattery = (s.BatteryFlag & 128) != 0 || s.BatteryLifePercent == 255;
+            bool ac = s.ACLineStatus == 1;
+            if (noBattery)
+                return (null, ac, "AC Power (Desktop / No Battery)");
+
+            int pct = Math.Clamp((int)s.BatteryLifePercent, 0, 100);
+            bool charging = (s.BatteryFlag & 8) != 0 || ac;
+            return (pct, charging, charging ? "AC Power / Charging" : "On Battery");
+        }
+        catch
+        {
+            return (null, null, "Unknown");
+        }
+    }
+
+    public static (bool InUse, string AppName) CollectCapabilityUsage(string capabilityName)
+    {
+        try
+        {
+            var roots = new List<RegistryKey> { Registry.CurrentUser };
+            var openedUserRoots = new List<RegistryKey>();
+
+            try
+            {
+                foreach (var sid in Registry.Users.GetSubKeyNames())
+                {
+                    if (sid.StartsWith("S-1-5-21-", StringComparison.OrdinalIgnoreCase) && !sid.EndsWith("_Classes", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var sub = Registry.Users.OpenSubKey(sid);
+                        if (sub != null)
+                        {
+                            openedUserRoots.Add(sub);
+                            roots.Add(sub);
+                        }
+                    }
+                }
+
+                foreach (var root in roots)
+                {
+                    var found = ScanConsentStoreRoot(root, capabilityName);
+                    if (found.InUse) return found;
+                }
+            }
+            finally
+            {
+                foreach (var r in openedUserRoots) r.Dispose();
+            }
+        }
+        catch
+        {
+            // Registry permission failure
+        }
+        return (false, string.Empty);
+    }
+
+    private static (bool InUse, string AppName) ScanConsentStoreRoot(RegistryKey userRoot, string capabilityName)
+    {
+        string basePath = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{capabilityName}";
+        using var baseKey = userRoot.OpenSubKey(basePath);
+        if (baseKey == null) return (false, string.Empty);
+
+        foreach (var subName in baseKey.GetSubKeyNames())
+        {
+            if (string.Equals(subName, "NonPackaged", StringComparison.OrdinalIgnoreCase))
+            {
+                using var npKey = baseKey.OpenSubKey("NonPackaged");
+                if (npKey == null) continue;
+                foreach (var npSub in npKey.GetSubKeyNames())
+                {
+                    using var appKey = npKey.OpenSubKey(npSub);
+                    if (IsConsentSubkeyCurrentlyActive(appKey))
+                    {
+                        var parts = npSub.Split('#', StringSplitOptions.RemoveEmptyEntries);
+                        return (true, parts.Length > 0 ? parts[^1] : npSub);
+                    }
+                }
+            }
+            else
+            {
+                using var appKey = baseKey.OpenSubKey(subName);
+                if (IsConsentSubkeyCurrentlyActive(appKey))
+                {
+                    var shortName = subName.Split('_')[0];
+                    return (true, shortName);
+                }
+            }
+        }
+
+        return (false, string.Empty);
+    }
+
+    private static bool IsConsentSubkeyCurrentlyActive(RegistryKey? key)
+    {
+        if (key == null) return false;
+        if (key.GetValue("LastUsedTimeStart") is long start && start > 0)
+        {
+            if (key.GetValue("LastUsedTimeStop") is long stop)
+                return stop == 0;
+            return true;
+        }
+        return false;
+    }
+
+    public static string CollectLocationStatus()
+    {
+        var (inUse, app) = CollectCapabilityUsage("location");
+        if (inUse)
+            return $"Active ({app})";
+
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location");
+            var val = key?.GetValue("Value")?.ToString();
+            if (string.Equals(val, "Deny", StringComparison.OrdinalIgnoreCase))
+                return "Disabled (Windows Privacy Off)";
+            if (string.Equals(val, "Allow", StringComparison.OrdinalIgnoreCase))
+                return "Enabled (Standby)";
+        }
+        catch { }
+
+        return "Standby";
+    }
+
+    public static string CollectFirewallProfilesSummary()
+    {
+        try
+        {
+            static string ReadState(string subKey)
+            {
+                using var k = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\{subKey}");
+                return (k?.GetValue("EnableFirewall") is int v && v == 1) ? "ON" : "OFF";
+            }
+            return $"Domain:{ReadState("DomainProfile")} | Private:{ReadState("StandardProfile")} | Public:{ReadState("PublicProfile")}";
+        }
+        catch
+        {
+            return "Unknown";
+        }
+    }
 }

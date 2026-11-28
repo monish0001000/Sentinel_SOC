@@ -1,6 +1,9 @@
 package com.sentinelsoc.agent
 
 import android.Manifest
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -18,6 +21,7 @@ import com.sentinelsoc.agent.model.AgentConfig
 import com.sentinelsoc.agent.model.EnrollmentBundleParser
 import com.sentinelsoc.agent.service.AgentRuntimeState
 import com.sentinelsoc.agent.service.SentinelAgentService
+import com.sentinelsoc.agent.service.SentinelDeviceAdminReceiver
 import com.sentinelsoc.agent.storage.IdentityStore
 import kotlinx.coroutines.launch
 
@@ -27,8 +31,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var jsonBox: EditText
     private lateinit var consentBox: CheckBox
     private lateinit var validationText: TextView
-    private lateinit var statusText: TextView
+    private lateinit var statusSummaryText: TextView
+    private lateinit var badgeStatus: TextView
+    private lateinit var valCpu: TextView
+    private lateinit var valRam: TextView
+    private lateinit var valBattery: TextView
+    private lateinit var valCamMic: TextView
+    private lateinit var valLocation: TextView
+    private lateinit var valSockets: TextView
     private lateinit var logText: TextView
+    private lateinit var btnLockAdmin: Button
+    private lateinit var btnGrantLocation: Button
 
     private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -44,6 +57,16 @@ class MainActivity : AppCompatActivity() {
 
     private val notifPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
 
+    private val locationPermLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        val granted = res.values.any { it }
+        Toast.makeText(
+            this,
+            if (granted) "Location access granted." else "Location permission declined (reported honestly).",
+            Toast.LENGTH_SHORT
+        ).show()
+        refreshPermissionButtons()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -52,13 +75,40 @@ class MainActivity : AppCompatActivity() {
         jsonBox = findViewById(R.id.inputBundleJson)
         consentBox = findViewById(R.id.checkConsent)
         validationText = findViewById(R.id.textValidation)
-        statusText = findViewById(R.id.textStatus)
+        statusSummaryText = findViewById(R.id.textStatusSummary)
+        badgeStatus = findViewById(R.id.badgeStatus)
+        valCpu = findViewById(R.id.valCpu)
+        valRam = findViewById(R.id.valRam)
+        valBattery = findViewById(R.id.valBattery)
+        valCamMic = findViewById(R.id.valCamMic)
+        valLocation = findViewById(R.id.valLocation)
+        valSockets = findViewById(R.id.valSockets)
         logText = findViewById(R.id.textLogs)
+        btnLockAdmin = findViewById(R.id.btnEnableLockAdmin)
+        btnGrantLocation = findViewById(R.id.btnGrantLocation)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+
+        btnLockAdmin.setOnClickListener {
+            val comp = ComponentName(this, SentinelDeviceAdminReceiver::class.java)
+            val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, comp)
+                putExtra(
+                    DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                    "Required only to execute remote Screen Lock commands from your Sentinel SOC console."
+                )
+            }
+            startActivity(intent)
+        }
+
+        btnGrantLocation.setOnClickListener {
+            locationPermLauncher.launch(
+                arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+            )
         }
 
         findViewById<Button>(R.id.btnImportJson).setOnClickListener {
@@ -90,24 +140,51 @@ class MainActivity : AppCompatActivity() {
             AgentRuntimeState.update(
                 enrolled = true,
                 endpointId = existing.endpointId,
-                statusText = "Enrolled (${existing.endpointId.take(12)}) — tap Start/Resume if stopped"
+                statusText = "Enrolled (${existing.endpointId.take(10)})"
             )
             consentBox.isChecked = true
         }
 
         lifecycleScope.launch {
             AgentRuntimeState.state.collect { snap ->
-                statusText.text = "Status: ${snap.statusText}\nEndpoint: ${snap.endpointId.ifBlank { "Not enrolled" }} | Queued: ${snap.pendingQueueCount}"
+                badgeStatus.text = when {
+                    snap.running && snap.enrolled -> "ONLINE"
+                    snap.enrolled -> "ENROLLED"
+                    else -> "READY"
+                }
+                statusSummaryText.text =
+                    "${snap.statusText} · Queued: ${snap.pendingQueueCount}${if (snap.endpointId.isNotBlank()) " · ID: ${snap.endpointId.take(10)}" else ""}"
+                valCpu.text = snap.cpuLabel
+                valRam.text = snap.ramLabel
+                valBattery.text = snap.batteryLabel
+                valCamMic.text = snap.cameraMicLabel
+                valLocation.text = snap.locationLabel
+                valSockets.text = snap.socketsLabel
                 logText.text = if (snap.logs.isEmpty()) "Waiting for agent activity..." else snap.logs.joinToString("\n")
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPermissionButtons()
+    }
+
+    private fun refreshPermissionButtons() {
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+        val comp = ComponentName(this, SentinelDeviceAdminReceiver::class.java)
+        val lockEnabled = dpm?.isAdminActive(comp) == true
+        btnLockAdmin.text = if (lockEnabled) "Screen Lock Ready ✓" else "Enable Remote Lock"
+
+        val hasLoc = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        btnGrantLocation.text = if (hasLoc) "Location Granted ✓" else "Allow Location"
     }
 
     private fun validateBundleUi(): Boolean {
         val res = EnrollmentBundleParser.parseAndValidate(jsonBox.text.toString())
         return res.fold(
             onSuccess = { b ->
-                validationText.text = "Valid enrollment bundle for project '${b.firebaseProjectId}'."
+                validationText.text = "Valid enrollment bundle for '${b.firebaseProjectId}'."
                 true
             },
             onFailure = { err ->
@@ -127,7 +204,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (!consentBox.isChecked) {
-            Toast.makeText(this, "Please confirm the telemetry disclosure checkbox first.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Confirm the telemetry consent checkbox first.", Toast.LENGTH_LONG).show()
             return
         }
 
@@ -140,7 +217,7 @@ class MainActivity : AppCompatActivity() {
                 enrollmentToken = b.enrollmentToken
             )
             identityStore.saveConfig(cfg)
-            validationText.text = "Bundle validated and saved. Starting background agent service..."
+            validationText.text = "Bundle saved. Starting Sentinel background agent..."
             sendServiceAction(SentinelAgentService.ACTION_START)
         }.onFailure { err ->
             validationText.text = "Validation error: ${err.message}"

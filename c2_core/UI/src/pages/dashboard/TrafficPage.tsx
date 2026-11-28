@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Network,
   Filter,
@@ -11,14 +11,14 @@ import {
   Info,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
+import { useSelectedEndpoint } from "@/context/EndpointContext";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import {
   createSafeFirewallPolicy,
   EndpointConnectionRecord,
-  EndpointRecord,
-  subscribeEndpoints,
 } from "@/lib/sentinelFirebaseRepo";
 import { useWebSocket } from "@/hooks/useWebSocket";
+import { EndpointSelectorBar } from "@/components/dashboard/EndpointSelectorBar";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -66,37 +66,24 @@ const TrafficPage = () => {
   const { user } = useAuth();
   const { toast } = useToast();
   const { packets: wsPackets, connectionStatus } = useWebSocket();
+  const { endpoints, selectedEndpoint } = useSelectedEndpoint();
 
-  const [endpoints, setEndpoints] = useState<EndpointRecord[]>([]);
   const [selectedConn, setSelectedConn] = useState<ConnectionRow | null>(null);
   const [protocolFilter, setProtocolFilter] = useState<string>("ALL");
   const [textFilter, setTextFilter] = useState("");
   const [showFilters, setShowFilters] = useState(true);
   const [blockingIp, setBlockingIp] = useState(false);
 
-  useEffect(() => {
-    if (!isFirebaseConfigured || !user?.uid) {
-      setEndpoints([]);
-      return;
-    }
-    return subscribeEndpoints(user.uid, setEndpoints);
-  }, [user?.uid]);
-
   const rows: ConnectionRow[] = useMemo(() => {
     if (isFirebaseConfigured) {
-      const list: ConnectionRow[] = [];
-      endpoints.forEach((ep) => {
-        (ep.activeConnections || []).forEach((conn, idx) => {
-          list.push({
-            ...conn,
-            uid: `${ep.endpointId}-${conn.localAddress}-${conn.localPort}-${conn.remoteAddress}-${conn.remotePort}-${idx}`,
-            endpointId: ep.endpointId,
-            endpointHostname: ep.hostname,
-            appProtocol: inferAppProtocol(conn.remotePort, conn.protocol),
-          });
-        });
-      });
-      return list;
+      if (!selectedEndpoint) return [];
+      return (selectedEndpoint.activeConnections || []).map((conn, idx) => ({
+        ...conn,
+        uid: `${selectedEndpoint.endpointId}-${conn.localAddress}-${conn.localPort}-${conn.remoteAddress}-${conn.remotePort}-${idx}`,
+        endpointId: selectedEndpoint.endpointId,
+        endpointHostname: selectedEndpoint.hostname,
+        appProtocol: inferAppProtocol(conn.remotePort, conn.protocol),
+      }));
     }
 
     return wsPackets.map((pkt, idx) => ({
@@ -112,7 +99,7 @@ const TrafficPage = () => {
       processName: pkt.process,
       appProtocol: pkt.app_protocol || inferAppProtocol(pkt.dst_port, pkt.protocol),
     }));
-  }, [endpoints, wsPackets]);
+  }, [selectedEndpoint, wsPackets]);
 
   const filteredRows = useMemo(() => {
     return rows.filter((r) => {
@@ -132,8 +119,9 @@ const TrafficPage = () => {
     });
   }, [rows, protocolFilter, textFilter]);
 
-  const anyOnlineEndpoint = endpoints.some((e) => e.computedStatus === "online");
-  const isLive = isFirebaseConfigured ? anyOnlineEndpoint : connectionStatus === "connected";
+  const isLive = isFirebaseConfigured
+    ? selectedEndpoint?.computedStatus === "online"
+    : connectionStatus === "connected";
 
   const handleBlockDestination = async (conn: ConnectionRow) => {
     if (!user?.uid || !isFirebaseConfigured || conn.endpointId === "local-ws") return;
@@ -144,6 +132,7 @@ const TrafficPage = () => {
         endpointId: conn.endpointId,
         action: "block_ip",
         targetIp: conn.remoteAddress,
+        direction: "Outbound",
         reason: `Blocked from Live Traffic (${conn.processName || "process"} -> ${conn.remoteHost || conn.remoteAddress})`,
         ttlMinutes: 60,
       });
@@ -164,14 +153,18 @@ const TrafficPage = () => {
 
   return (
     <div className="h-full flex flex-col text-foreground overflow-hidden gap-4">
+      <EndpointSelectorBar contextLabel="Live Traffic" />
+
       <div className="glass-card rounded-xl p-4 border border-border/60 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <Network className="w-6 h-6 text-primary" />
             <div>
-              <h1 className="text-xl font-bold">Live Endpoint Network Connections</h1>
+              <h1 className="text-xl font-bold">
+                Live Endpoint Network Connections {selectedEndpoint ? `— ${selectedEndpoint.hostname}` : ""}
+              </h1>
               <p className="text-xs text-muted-foreground">
-                Real TCP sockets, owning Windows applications (PID), and resolved destination domains
+                Real sockets, owning apps/PIDs, and resolved destination domains for the selected endpoint
               </p>
             </div>
             <div
@@ -216,9 +209,8 @@ const TrafficPage = () => {
         <div className="flex items-start gap-2 text-[11px] text-muted-foreground bg-muted/40 rounded-lg px-3 py-2 border border-border/50">
           <Info className="w-3.5 h-3.5 text-primary flex-shrink-0 mt-0.5" />
           <span>
-            Captured via Windows <code className="font-mono">GetExtendedTcpTable</code> + reverse DNS
-            (updated each agent heartbeat). Encrypted HTTPS URL paths inside TLS payloads are never
-            intercepted or decrypted.
+            Captured via Windows <code className="font-mono">GetExtendedTcpTable</code> + reverse DNS (or Android{" "}
+            <code className="font-mono">/proc/net/tcp</code> where SELinux permits). Encrypted HTTPS URL paths are never intercepted or decrypted.
           </span>
         </div>
 
@@ -330,9 +322,9 @@ const TrafficPage = () => {
               <div className="flex flex-col items-center justify-center h-full min-h-[260px] text-muted-foreground px-4 text-center">
                 <Network className="w-12 h-12 mb-3 opacity-25" />
                 <p className="font-mono text-sm">
-                  {endpoints.length === 0
-                    ? "No Windows endpoints enrolled yet"
-                    : "Waiting for endpoint heartbeat with TCP connection metadata (agent v1.0.2+)"}
+                  {!selectedEndpoint
+                    ? "No endpoints enrolled yet"
+                    : `No active TCP connections reported for ${selectedEndpoint.hostname}`}
                 </p>
               </div>
             )}
@@ -407,7 +399,7 @@ const TrafficPage = () => {
                   {blockingIp ? "Queuing Block Policy..." : `Block ${selectedConn.remoteAddress}`}
                 </Button>
                 <p className="text-[10px] text-muted-foreground">
-                  Queues a 60-minute allowlisted outbound block policy (requires remote firewall opt-in on the agent).
+                  Queues a 60-minute allowlisted outbound block policy on {selectedConn.endpointHostname}.
                 </p>
               </div>
             )}

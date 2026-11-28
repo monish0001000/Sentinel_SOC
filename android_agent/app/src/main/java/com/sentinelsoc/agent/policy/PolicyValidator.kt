@@ -13,11 +13,19 @@ object PolicyValidator {
     private val allowedActions = setOf(
         "sync_now",
         "unenroll_agent",
+        "lock_screen",
         "query_status",
         "block_ip",
         "unblock_ip",
+        "block_port",
+        "unblock_port",
+        "block_app",
+        "unblock_app",
         "enable_rule",
-        "disable_rule"
+        "disable_rule",
+        "enable_firewall_profile",
+        "isolate_host",
+        "unisolate_host"
     )
 
     fun validate(
@@ -38,11 +46,16 @@ object PolicyValidator {
         if (policy.action !in allowedActions) {
             return PolicyValidationResult(false, "rejected", "Action '${policy.action}' is not allowlisted.")
         }
-        if (policy.action in setOf("block_ip", "unblock_ip", "enable_rule", "disable_rule")) {
+        if (policy.action in setOf(
+                "block_ip", "unblock_ip", "block_port", "unblock_port",
+                "block_app", "unblock_app", "enable_rule", "disable_rule",
+                "enable_firewall_profile", "isolate_host", "unisolate_host"
+            )
+        ) {
             return PolicyValidationResult(
                 valid = false,
                 state = "rejected",
-                reason = "Non-root Android OS sandbox does not allow arbitrary kernel netfilter/iptables modification without VPN/MDM."
+                reason = "Non-root Android OS sandbox does not allow host kernel iptables modification."
             )
         }
         return PolicyValidationResult(true, "applied", "Valid")

@@ -4,11 +4,17 @@ import {
   Activity,
   AlertTriangle,
   ArrowUpRight,
+  Battery,
+  Camera,
   Cpu,
   HardDrive,
+  Lock,
+  MapPin,
   MemoryStick,
+  Mic,
   Monitor,
   Network,
+  RefreshCw,
   ShieldCheck,
   Wifi,
   WifiOff,
@@ -16,9 +22,17 @@ import {
 import { Link } from "react-router-dom";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { useAuth } from "@/context/AuthContext";
+import { useSelectedEndpoint } from "@/context/EndpointContext";
 import { isFirebaseConfigured } from "@/lib/firebase";
-import { EndpointRecord, subscribeEndpoints } from "@/lib/sentinelFirebaseRepo";
+import {
+  createSafeFirewallPolicy,
+  EndpointAlertRecord,
+  subscribeEndpointAlerts,
+} from "@/lib/sentinelFirebaseRepo";
+import { EndpointSelectorBar } from "@/components/dashboard/EndpointSelectorBar";
 import { Threat } from "@/data/mockData";
+import { Button } from "@/components/ui/button";
+import { useToast } from "@/hooks/use-toast";
 
 const numberOrDash = (value: unknown, suffix = "") => {
   if (value === null || value === undefined || value === "") return "—";
@@ -112,51 +126,94 @@ type AlertFeedItem = Partial<Threat> & {
 export default function DashboardHome() {
   const { connected, metrics, alerts = [], systemInfo, riskScore, agents = [] } = useWebSocket();
   const { user } = useAuth();
-  const [fbEndpoints, setFbEndpoints] = useState<EndpointRecord[]>([]);
+  const { toast } = useToast();
+  const { endpoints: fbEndpoints, selectedEndpoint } = useSelectedEndpoint();
+  const [epAlerts, setEpAlerts] = useState<EndpointAlertRecord[]>([]);
+  const [busyControl, setBusyControl] = useState(false);
 
   useEffect(() => {
-    if (!isFirebaseConfigured || !user?.uid) {
-      setFbEndpoints([]);
+    if (!isFirebaseConfigured || !user?.uid || !selectedEndpoint) {
+      setEpAlerts([]);
       return;
     }
-    return subscribeEndpoints(user.uid, setFbEndpoints);
-  }, [user?.uid]);
+    return subscribeEndpointAlerts(user.uid, selectedEndpoint.endpointId, setEpAlerts);
+  }, [user?.uid, selectedEndpoint]);
 
-  const primaryFbEndpoint = fbEndpoints.length > 0 ? fbEndpoints[0] : null;
   const activeAgent = agents.length ? agents[0] : null;
-
   const endpointCount = isFirebaseConfigured ? fbEndpoints.length : agents.length;
-  const cpu = primaryFbEndpoint?.latestMetrics?.cpuPercent ?? activeAgent?.stats?.cpu ?? metrics?.cpu_usage;
+  const cpu = selectedEndpoint?.latestMetrics?.cpuPercent ?? activeAgent?.stats?.cpu ?? metrics?.cpu_usage;
   const memory =
-    primaryFbEndpoint?.latestMetrics?.memoryPercent ?? activeAgent?.stats?.memory ?? metrics?.memory_usage;
-  const disk = primaryFbEndpoint?.latestMetrics?.diskPercent ?? activeAgent?.stats?.disk;
+    selectedEndpoint?.latestMetrics?.memoryPercent ?? activeAgent?.stats?.memory ?? metrics?.memory_usage;
+  const disk = selectedEndpoint?.latestMetrics?.diskPercent ?? activeAgent?.stats?.disk;
   const host =
-    primaryFbEndpoint?.hostname ||
+    selectedEndpoint?.hostname ||
     activeAgent?.hostname ||
     systemInfo?.hostname ||
     "No endpoint reported";
   const os =
-    primaryFbEndpoint?.osVersion ||
+    selectedEndpoint?.osVersion ||
     activeAgent?.os ||
     systemInfo?.os ||
     "Waiting for endpoint";
+  const socketCount = selectedEndpoint?.activeConnections?.length ?? 0;
+  const sensors = selectedEndpoint?.deviceSensors;
 
-  const recentAlerts = ([...alerts] as AlertFeedItem[]).slice(-6).reverse();
+  const recentAlerts: AlertFeedItem[] = isFirebaseConfigured
+    ? epAlerts.slice(0, 6).map((a) => ({
+        id: a.id,
+        severity: a.severity,
+        description: a.reason,
+        timestamp: a.eventTime.toISOString(),
+        source: `${a.ruleId} (${selectedEndpoint?.hostname || a.endpointId.slice(0, 8)})`,
+      }))
+    : ([...alerts] as AlertFeedItem[]).slice(-6).reverse();
+
+  const totalAlerts = isFirebaseConfigured ? epAlerts.length : alerts.length;
   const risk =
     riskScore !== null && Number.isFinite(Number(riskScore)) ? numberOrDash(riskScore) : "—";
 
-  const streamLabel = isFirebaseConfigured
-    ? "Firestore & Stream"
-    : "Telemetry Stream";
+  const isOnline = selectedEndpoint?.computedStatus === "online";
+  const streamLabel = isFirebaseConfigured ? "Selected Endpoint" : "Telemetry Stream";
   const streamStatus = isFirebaseConfigured
-    ? "Firestore Ready"
+    ? selectedEndpoint
+      ? `${selectedEndpoint.hostname} (${selectedEndpoint.computedStatus.toUpperCase()})`
+      : "Firestore Ready"
     : connected
       ? "Connected"
       : "Not Connected";
-  const isHealthyStream = isFirebaseConfigured || connected;
+  const isHealthyStream = isFirebaseConfigured ? isOnline || fbEndpoints.length > 0 : connected;
+
+  const handleQuickControl = async (action: "lock_screen" | "sync_now") => {
+    if (!user?.uid || !selectedEndpoint) return;
+    setBusyControl(true);
+    try {
+      const id = await createSafeFirewallPolicy({
+        ownerUid: user.uid,
+        endpointId: selectedEndpoint.endpointId,
+        action,
+        reason:
+          action === "lock_screen"
+            ? "Remote Screen Lock issued from SOC Overview"
+            : "Manual telemetry refresh from SOC Overview",
+        ttlMinutes: 15,
+      });
+      toast({
+        title: action === "lock_screen" ? "Screen Lock Command Queued" : "Force Sync Queued",
+        description: `Command ${id.slice(0, 14)} sent to ${selectedEndpoint.hostname} (executes on next 15s poll).`,
+      });
+    } catch (err: unknown) {
+      toast({
+        title: "Command failed",
+        description: err instanceof Error ? err.message : "Permission error",
+        variant: "destructive",
+      });
+    } finally {
+      setBusyControl(false);
+    }
+  };
 
   return (
-    <div className="space-y-7 pb-10">
+    <div className="space-y-6 pb-10">
       <motion.section
         initial={{ opacity: 0, y: 18 }}
         animate={{ opacity: 1, y: 0 }}
@@ -174,7 +231,7 @@ export default function DashboardHome() {
               Good to see you, Analyst.
             </h1>
             <p className="mt-2 max-w-xl text-sm leading-6 text-slate-500">
-              A clear view of endpoint health and security events reported to this console.
+              Select any enrolled Windows or Android device below to inspect real telemetry, live hardware sensors, and execute remote controls.
             </p>
           </div>
           <div className="flex items-center gap-3 self-start rounded-2xl border border-white bg-white/85 px-4 py-3 shadow-sm lg:self-auto">
@@ -201,44 +258,137 @@ export default function DashboardHome() {
         </div>
       </motion.section>
 
+      <EndpointSelectorBar contextLabel="Overview" />
+
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard
-          title="Reported endpoints"
+          title="Connected fleet"
           value={numberOrDash(endpointCount)}
-          note={
-            endpointCount
-              ? "Endpoint agent records received"
-              : "No endpoint has reported yet"
-          }
+          note={selectedEndpoint ? `Viewing ${selectedEndpoint.hostname}` : "No endpoint enrolled yet"}
           icon={Monitor}
           tint="bg-blue-200"
           index={0}
         />
         <MetricCard
-          title="Open alerts"
-          value={numberOrDash(alerts.length)}
-          note="Events currently in this stream"
+          title="Endpoint alerts"
+          value={numberOrDash(totalAlerts)}
+          note={selectedEndpoint ? `Alerts on ${selectedEndpoint.hostname}` : "Events for selected host"}
           icon={AlertTriangle}
           tint="bg-rose-200"
           index={1}
         />
         <MetricCard
-          title="Current risk score"
-          value={risk}
-          note="Value from connected data source"
-          icon={ShieldCheck}
-          tint="bg-violet-200"
+          title="Active TCP sockets"
+          value={isFirebaseConfigured ? numberOrDash(socketCount) : risk}
+          note={isFirebaseConfigured ? "Live sockets on selected host" : "Value from stream"}
+          icon={Network}
+          tint="bg-cyan-200"
           index={2}
         />
         <MetricCard
-          title="Network rate"
-          value={connected ? numberOrDash(metrics?.packet_rate) : "—"}
-          note="Packets per second, when reported"
-          icon={Network}
-          tint="bg-cyan-200"
+          title="Battery / Power"
+          value={
+            sensors?.batteryPercent !== undefined && sensors?.batteryPercent !== null
+              ? `${sensors.batteryPercent}%`
+              : sensors?.powerSource
+                ? "AC"
+                : "—"
+          }
+          note={sensors?.powerSource || "Reported on agent v1.1.0+"}
+          icon={Battery}
+          tint="bg-emerald-200"
           index={3}
         />
       </section>
+
+      {isFirebaseConfigured && selectedEndpoint && (
+        <section className="rounded-2xl border border-slate-200/80 bg-white/95 p-5 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-600">
+                Live Device Sensors &amp; Remote Control — {selectedEndpoint.hostname}
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Hardware states reported by agent v{selectedEndpoint.agentVersion}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busyControl || Boolean(selectedEndpoint.revoked)}
+                onClick={() => handleQuickControl("sync_now")}
+                className="gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Sync Now
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={busyControl || Boolean(selectedEndpoint.revoked)}
+                onClick={() => handleQuickControl("lock_screen")}
+                className="gap-1.5"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Remote Screen Lock
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+            <div className="rounded-xl bg-slate-50 border border-slate-200/70 p-3.5">
+              <div className="flex items-center gap-2 text-slate-500 font-semibold">
+                <Battery className="w-4 h-4 text-emerald-600" />
+                Battery Level
+              </div>
+              <p className="mt-1.5 font-bold text-slate-900">
+                {sensors?.batteryPercent != null
+                  ? `${sensors.batteryPercent}% (${sensors.isCharging ? "Charging" : "On Battery"})`
+                  : sensors?.powerSource || "Awaiting agent v1.1.0+"}
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200/70 p-3.5">
+              <div className="flex items-center gap-2 text-slate-500 font-semibold">
+                <Camera className="w-4 h-4 text-blue-600" />
+                Camera Sensor
+              </div>
+              <p className={`mt-1.5 font-bold ${sensors?.cameraInUse ? "text-amber-600" : "text-slate-900"}`}>
+                {sensors
+                  ? sensors.cameraInUse
+                    ? `IN USE (${sensors.cameraApp || "Active App"})`
+                    : "Idle / Off"
+                  : "Awaiting agent v1.1.0+"}
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200/70 p-3.5">
+              <div className="flex items-center gap-2 text-slate-500 font-semibold">
+                <Mic className="w-4 h-4 text-violet-600" />
+                Microphone Sensor
+              </div>
+              <p className={`mt-1.5 font-bold ${sensors?.microphoneInUse ? "text-amber-600" : "text-slate-900"}`}>
+                {sensors
+                  ? sensors.microphoneInUse
+                    ? `IN USE (${sensors.microphoneApp || "Active App"})`
+                    : "Idle / Off"
+                  : "Awaiting agent v1.1.0+"}
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200/70 p-3.5">
+              <div className="flex items-center gap-2 text-slate-500 font-semibold">
+                <MapPin className="w-4 h-4 text-rose-600" />
+                Location State
+              </div>
+              <p className="mt-1.5 font-bold text-slate-900 truncate" title={sensors?.locationStatus}>
+                {sensors?.locationStatus || "Awaiting agent v1.1.0+"}
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
 
       <section className="grid gap-5 xl:grid-cols-[1.05fr_.95fr]">
         <motion.article
@@ -250,12 +400,14 @@ export default function DashboardHome() {
           <div className="mb-7 flex items-center justify-between">
             <div>
               <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-600">
-                Endpoint telemetry
+                Selected endpoint telemetry
               </p>
-              <h2 className="mt-1 text-lg font-extrabold text-slate-900">System health</h2>
+              <h2 className="mt-1 text-lg font-extrabold text-slate-900">System health — {host}</h2>
             </div>
             <span className="rounded-full bg-slate-50 px-3 py-1 text-[10px] font-semibold text-slate-500">
-              Latest reported values
+              {selectedEndpoint?.lastSeenAt
+                ? `Seen ${selectedEndpoint.lastSeenAt.toLocaleTimeString()}`
+                : "Latest reported values"}
             </span>
           </div>
           <div className="space-y-7">
@@ -272,7 +424,7 @@ export default function DashboardHome() {
               color="bg-gradient-to-r from-violet-500 to-indigo-400"
             />
             <UsageBar
-              label="Disk usage"
+              label="Disk / Storage usage"
               value={disk}
               icon={HardDrive}
               color="bg-gradient-to-r from-emerald-500 to-teal-400"
@@ -305,10 +457,10 @@ export default function DashboardHome() {
               <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-600">
                 Evidence feed
               </p>
-              <h2 className="mt-1 text-lg font-extrabold text-slate-900">Recent alerts</h2>
+              <h2 className="mt-1 text-lg font-extrabold text-slate-900">Recent alerts ({host})</h2>
             </div>
             <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-bold text-slate-500">
-              {alerts.length} total
+              {totalAlerts} total
             </span>
           </div>
           <div className="flex-1 divide-y divide-slate-100">
@@ -319,8 +471,7 @@ export default function DashboardHome() {
                 </span>
                 <p className="mt-4 text-sm font-bold text-slate-700">No alert evidence received</p>
                 <p className="mt-1 max-w-xs text-xs leading-5 text-slate-400">
-                  When a connected source reports an alert, it will appear here. This panel does not
-                  generate sample events.
+                  When {host} reports an alert, it will appear here. Zero synthetic alerts are generated.
                 </p>
               </div>
             ) : (
@@ -362,7 +513,7 @@ export default function DashboardHome() {
             )}
           </div>
           <div className="flex items-center justify-between border-t border-slate-100 px-6 py-3 text-[10px] text-slate-400">
-            <span>Only source-reported events are displayed</span>
+            <span>Scoped exclusively to selected endpoint</span>
             <Link to="/dashboard/threats" className="flex items-center gap-1 text-blue-600 hover:underline">
               View feed <ArrowUpRight className="h-3 w-3" />
             </Link>

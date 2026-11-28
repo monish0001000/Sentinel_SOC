@@ -81,6 +81,7 @@ public sealed class AgentWorker : BackgroundService
             {
                 var now = DateTimeOffset.UtcNow;
                 var snapshot = telemetryCollector.Collect(identity.EndpointId);
+                snapshot.HostIsolated = firewallManager.IsHostIsolated;
 
                 // Check suspicious temp processes deterministically
                 foreach (var alert in secMonitor.ScanSuspiciousTempProcesses())
@@ -277,7 +278,7 @@ public sealed class AgentWorker : BackgroundService
         {
             if (_processedPolicies.Contains(policy.PolicyId)) continue;
 
-            if (policy.Action is "sync_now" or "unenroll_agent")
+            if (policy.Action is "sync_now" or "unenroll_agent" or "lock_screen")
             {
                 var (valid, reason) = firewallManager.ValidatePolicy(policy, identity.EndpointId);
                 PolicyAck ack;
@@ -299,6 +300,7 @@ public sealed class AgentWorker : BackgroundService
                 else if (policy.Action == "sync_now")
                 {
                     var fresh = telemetryCollector.Collect(identity.EndpointId, includeConnections: true);
+                    fresh.HostIsolated = firewallManager.IsHostIsolated;
                     await firebase.UploadHeartbeatAsync(identity, idToken, fresh, queueStore.GetPendingCount(), AgentSyncStates.Synced, ct);
                     await firebase.UploadTelemetrySampleAsync(identity, idToken, fresh, ct);
                     ack = new PolicyAck
@@ -307,7 +309,20 @@ public sealed class AgentWorker : BackgroundService
                         PolicyId = policy.PolicyId,
                         EndpointId = identity.EndpointId,
                         State = "applied",
-                        Message = $"Telemetry synced: CPU {fresh.CpuPercent:F1}%, RAM {fresh.MemoryPercent:F1}%, {fresh.ActiveConnections.Count} TCP sockets.",
+                        Message = $"Telemetry synced: CPU {fresh.CpuPercent:F1}%, RAM {fresh.MemoryPercent:F1}%, {fresh.ActiveConnections.Count} sockets, Cam={(fresh.CameraInUse ? "ON" : "OFF")}, Mic={(fresh.MicrophoneInUse ? "ON" : "OFF")}.",
+                        AcknowledgedAt = DateTimeOffset.UtcNow
+                    };
+                }
+                else if (policy.Action == "lock_screen")
+                {
+                    var (locked, lockMsg) = LockWorkstationHelper.TryLockActiveSession();
+                    ack = new PolicyAck
+                    {
+                        AckId = $"{policy.PolicyId}_{(locked ? "applied" : "failed")}",
+                        PolicyId = policy.PolicyId,
+                        EndpointId = identity.EndpointId,
+                        State = locked ? "applied" : "failed",
+                        Message = lockMsg,
                         AcknowledgedAt = DateTimeOffset.UtcNow
                     };
                 }

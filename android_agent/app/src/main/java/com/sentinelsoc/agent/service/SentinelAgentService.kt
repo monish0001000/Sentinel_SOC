@@ -5,6 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -15,7 +18,6 @@ import com.sentinelsoc.agent.R
 import com.sentinelsoc.agent.collector.AndroidTelemetryCollector
 import com.sentinelsoc.agent.firebase.FirebaseAuthException
 import com.sentinelsoc.agent.firebase.FirebaseRestClient
-import com.sentinelsoc.agent.model.AgentConfig
 import com.sentinelsoc.agent.model.AgentIdentity
 import com.sentinelsoc.agent.model.PolicyAck
 import com.sentinelsoc.agent.model.SecurityAlert
@@ -65,14 +67,15 @@ class SentinelAgentService : Service() {
         identityStore = IdentityStore(applicationContext)
         queueDb = DurableQueueDb(applicationContext)
         collector = AndroidTelemetryCollector(applicationContext)
+        collector.startSensorMonitors()
         createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                AgentRuntimeState.log("Stopping Sentinel Android agent service...")
-                AgentRuntimeState.update(running = false, statusText = "Stopped")
+                AgentRuntimeState.log("Paused Sentinel monitoring service.")
+                AgentRuntimeState.update(running = false, statusText = "Stopped by user")
                 workerJob?.cancel()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -83,7 +86,13 @@ class SentinelAgentService : Service() {
                 identityStore.clearAll()
                 queueDb.clearAll()
                 processedPolicies.clear()
-                AgentRuntimeState.update(running = false, enrolled = false, endpointId = "", pendingQueueCount = 0, statusText = "Unenrolled & wiped")
+                AgentRuntimeState.update(
+                    running = false,
+                    enrolled = false,
+                    endpointId = "",
+                    pendingQueueCount = 0,
+                    statusText = "Unenrolled & wiped"
+                )
                 workerJob?.cancel()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -91,11 +100,11 @@ class SentinelAgentService : Service() {
             }
             ACTION_SYNC_NOW -> {
                 forceSyncRequested = true
-                AgentRuntimeState.log("Immediate sync requested by user.")
+                AgentRuntimeState.log("Manual sync triggered.")
             }
         }
 
-        val notification = buildNotification("Sentinel SOC Agent active — syncing telemetry")
+        val notification = buildNotification("Sentinel SOC active — monitoring device")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
@@ -113,23 +122,47 @@ class SentinelAgentService : Service() {
     override fun onDestroy() {
         workerJob?.cancel()
         scope.cancel()
+        collector.stopSensorMonitors()
         queueDb.close()
         AgentRuntimeState.update(running = false)
         super.onDestroy()
     }
 
+    private fun pushSnapshotToUi(snap: SystemTelemetrySnapshot, pending: Int, statusText: String) {
+        val camMic = when {
+            snap.cameraInUse && snap.microphoneInUse -> "Cam & Mic ON"
+            snap.cameraInUse -> "Camera ON"
+            snap.microphoneInUse -> "Mic ON"
+            else -> "Idle / Off"
+        }
+        AgentRuntimeState.update(
+            running = true,
+            enrolled = true,
+            endpointId = snap.endpointId,
+            statusText = statusText,
+            pendingQueueCount = pending,
+            cpuLabel = "${snap.cpuPercent}%",
+            ramLabel = "${snap.memoryPercent}%",
+            storageLabel = "${snap.diskPercent}%",
+            batteryLabel = snap.batteryPercent?.let { "$it%${if (snap.isCharging == true) " ⚡" else ""}" } ?: "AC",
+            cameraMicLabel = camMic,
+            locationLabel = snap.locationStatus,
+            socketsLabel = snap.activeConnections.size.toString()
+        )
+    }
+
     private suspend fun runLoop() {
         val config = identityStore.loadConfig()
         if (config == null) {
-            AgentRuntimeState.log("No enrollment configuration found. Stopping.")
-            AgentRuntimeState.update(running = false, enrolled = false, statusText = "Not configured")
+            AgentRuntimeState.log("No enrollment configuration found.")
+            AgentRuntimeState.update(running = false, enrolled = false, statusText = "Not enrolled")
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
         }
 
         val firebase = FirebaseRestClient(config)
-        AgentRuntimeState.update(running = true, statusText = "Starting agent...")
+        AgentRuntimeState.update(running = true, statusText = "Connecting to monix-soc...")
 
         var failures = 0
         var identity = identityStore.loadIdentity()
@@ -137,8 +170,8 @@ class SentinelAgentService : Service() {
         while (scope.isActive && identity == null) {
             val token = config.enrollmentToken
             if (token.isNullOrBlank()) {
-                AgentRuntimeState.log("Missing enrollment token and no existing identity.")
-                AgentRuntimeState.update(running = false, enrolled = false, statusText = "Enrollment token missing")
+                AgentRuntimeState.log("Enrollment token missing.")
+                AgentRuntimeState.update(running = false, enrolled = false, statusText = "Token missing")
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return
@@ -147,26 +180,22 @@ class SentinelAgentService : Service() {
             try {
                 val epId = UUID.randomUUID().toString().replace("-", "")
                 val initialSnap = collector.collect(epId, includeConnections = false)
-                AgentRuntimeState.log("Enrolling endpoint $epId (${initialSnap.hostname})...")
+                AgentRuntimeState.log("Enrolling ${initialSnap.hostname}...")
                 identity = firebase.enrollEndpoint(epId, token, initialSnap.hostname, initialSnap.osVersion, initialSnap.agentVersion)
                 identityStore.saveIdentity(identity)
                 identityStore.saveConfig(config.copy(enrollmentToken = null))
-                AgentRuntimeState.log("Enrolled successfully as ${identity.endpointId.take(12)}.")
-                AgentRuntimeState.update(running = true, enrolled = true, endpointId = identity.endpointId, statusText = "Online")
+                AgentRuntimeState.log("Enrolled cleanly (${identity.endpointId.take(10)}).")
                 failures = 0
             } catch (ex: Exception) {
                 failures++
                 val delayMs = min(600_000L, (5_000.0 * 2.0.pow(min(failures - 1, 7))).toLong())
-                AgentRuntimeState.log("Enrollment retry #$failures in ${delayMs / 1000}s: ${ex.message}")
-                AgentRuntimeState.update(running = true, enrolled = false, statusText = "Enrollment retrying...")
+                AgentRuntimeState.log("Enrollment retry #$failures (${delayMs / 1000}s): ${ex.message}")
+                AgentRuntimeState.update(running = true, enrolled = false, statusText = "Retrying enrollment...")
                 delay(delayMs)
             }
         }
 
         val activeIdentity = identity ?: return
-        AgentRuntimeState.update(running = true, enrolled = true, endpointId = activeIdentity.endpointId, statusText = "Online")
-        updateNotification("Connected: ${activeIdentity.endpointId.take(12)}")
-
         var lastHistoricalMs = 0L
         var nextSyncAllowedMs = 0L
 
@@ -195,18 +224,12 @@ class SentinelAgentService : Service() {
                         val pending = queueDb.getPendingCount()
                         val syncState = if (pending == 0) "synced" else "syncing"
                         firebase.uploadHeartbeat(currentId, idToken, snap, pending, syncState)
-                        AgentRuntimeState.update(
-                            running = true,
-                            enrolled = true,
-                            endpointId = currentId.endpointId,
-                            pendingQueueCount = pending,
-                            statusText = "Online • CPU ${snap.cpuPercent}% • RAM ${snap.memoryPercent}% • ${snap.activeConnections.size} sockets"
-                        )
-                        updateNotification("Online · RAM ${snap.memoryPercent}% · ${snap.activeConnections.size} sockets")
+                        pushSnapshotToUi(snap, pending, "Online · Synced")
+                        updateNotification("Online · Bat ${snap.batteryPercent ?: "?"}% · ${snap.activeConnections.size} sockets")
 
                         val unenroll = pollAndHandlePolicies(firebase, currentId, idToken)
                         if (unenroll) {
-                            AgentRuntimeState.log("Remote unenroll received. Wiping identity and stopping.")
+                            AgentRuntimeState.log("Remote unenroll executed cleanly.")
                             identityStore.clearAll()
                             queueDb.clearAll()
                             AgentRuntimeState.update(running = false, enrolled = false, endpointId = "", pendingQueueCount = 0, statusText = "Remotely unenrolled")
@@ -220,18 +243,18 @@ class SentinelAgentService : Service() {
                         failures++
                         val delayMs = min(600_000L, (10_000.0 * 2.0.pow(min(failures - 1, 6))).toLong())
                         nextSyncAllowedMs = System.currentTimeMillis() + delayMs
-                        AgentRuntimeState.log("Firebase paused/auth error (retry ${delayMs / 1000}s): ${authEx.message}")
-                        AgentRuntimeState.update(statusText = "Paused / Auth error (retrying)", pendingQueueCount = queueDb.getPendingCount())
+                        AgentRuntimeState.log("Paused or auth rejected (retry ${delayMs / 1000}s): ${authEx.message}")
+                        pushSnapshotToUi(snap, queueDb.getPendingCount(), "Paused / Auth Rejected")
                     } catch (ioEx: IOException) {
                         failures++
                         val delayMs = min(600_000L, (5_000.0 * 2.0.pow(min(failures - 1, 7))).toLong())
                         nextSyncAllowedMs = System.currentTimeMillis() + delayMs
-                        AgentRuntimeState.log("Offline/network error (queued=${queueDb.getPendingCount()}, retry ${delayMs / 1000}s): ${ioEx.message}")
-                        AgentRuntimeState.update(statusText = "Offline (queued ${queueDb.getPendingCount()})", pendingQueueCount = queueDb.getPendingCount())
+                        AgentRuntimeState.log("Offline (queued=${queueDb.getPendingCount()}, retry ${delayMs / 1000}s)")
+                        pushSnapshotToUi(snap, queueDb.getPendingCount(), "Offline · Queue Active")
                     }
                 }
             } catch (ex: Exception) {
-                AgentRuntimeState.log("Loop error: ${ex.message}")
+                AgentRuntimeState.log("Sync loop error: ${ex.message}")
             }
 
             val stepMs = 1000L
@@ -294,14 +317,41 @@ class SentinelAgentService : Service() {
                         val fresh = collector.collect(identity.endpointId, includeConnections = true)
                         firebase.uploadHeartbeat(identity, idToken, fresh, queueDb.getPendingCount(), "synced")
                         firebase.uploadTelemetrySample(identity, idToken, fresh)
+                        pushSnapshotToUi(fresh, queueDb.getPendingCount(), "Online · Synced")
                         PolicyAck(
                             ackId = "${pol.policyId}_applied",
                             policyId = pol.policyId,
                             endpointId = identity.endpointId,
                             state = "applied",
-                            message = "Android telemetry synced: CPU ${fresh.cpuPercent}%, RAM ${fresh.memoryPercent}%, ${fresh.activeConnections.size} sockets.",
+                            message = "Android telemetry & sensors synced: Bat=${fresh.batteryPercent ?: "?"}%, Cam=${fresh.cameraInUse}, Mic=${fresh.microphoneInUse}, ${fresh.activeConnections.size} sockets.",
                             acknowledgedAtIso = Instant.now().toString()
                         )
+                    }
+                    "lock_screen" -> {
+                        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+                        val adminComp = ComponentName(this, SentinelDeviceAdminReceiver::class.java)
+                        if (dpm != null && dpm.isAdminActive(adminComp)) {
+                            dpm.lockNow()
+                            AgentRuntimeState.log("Remote screen lock executed.")
+                            PolicyAck(
+                                ackId = "${pol.policyId}_applied",
+                                policyId = pol.policyId,
+                                endpointId = identity.endpointId,
+                                state = "applied",
+                                message = "Android device screen locked immediately via DevicePolicyManager.",
+                                acknowledgedAtIso = Instant.now().toString()
+                            )
+                        } else {
+                            AgentRuntimeState.log("Screen lock rejected: Device Admin not enabled.")
+                            PolicyAck(
+                                ackId = "${pol.policyId}_rejected",
+                                policyId = pol.policyId,
+                                endpointId = identity.endpointId,
+                                state = "rejected",
+                                message = "Remote screen lock requires enabling Device Admin inside the Sentinel Android app.",
+                                acknowledgedAtIso = Instant.now().toString()
+                            )
+                        }
                     }
                     "query_status" -> PolicyAck(
                         ackId = "${pol.policyId}_applied",
@@ -364,7 +414,7 @@ class SentinelAgentService : Service() {
             hostname = "",
             osVersion = "",
             osBuild = "",
-            agentVersion = "1.0.3",
+            agentVersion = "1.1.0",
             agentIntegrityHash = "",
             uptimeSeconds = o.getLong("uptimeSeconds"),
             cpuPercent = o.getDouble("cpuPercent"),

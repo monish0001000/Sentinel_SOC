@@ -2,15 +2,15 @@ import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { AlertTriangle, Shield, CheckCircle2, Server } from "lucide-react";
 import { ThreatCard } from "@/components/dashboard/ThreatCard";
+import { EndpointSelectorBar } from "@/components/dashboard/EndpointSelectorBar";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { useAuth } from "@/context/AuthContext";
+import { useSelectedEndpoint } from "@/context/EndpointContext";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import {
   acknowledgeEndpointAlert,
   EndpointAlertRecord,
-  EndpointRecord,
   subscribeEndpointAlerts,
-  subscribeEndpoints,
 } from "@/lib/sentinelFirebaseRepo";
 import { AnimatedCounter } from "@/components/dashboard/AnimatedCounter";
 import { Button } from "@/components/ui/button";
@@ -20,33 +20,16 @@ const ThreatsPage = () => {
   const { threats: wsThreats, connectionStatus } = useWebSocket();
   const { user } = useAuth();
   const { toast } = useToast();
-  const [endpoints, setEndpoints] = useState<EndpointRecord[]>([]);
-  const [alertsByEndpoint, setAlertsByEndpoint] = useState<Record<string, EndpointAlertRecord[]>>({});
+  const { selectedEndpoint } = useSelectedEndpoint();
+  const [firestoreAlerts, setFirestoreAlerts] = useState<EndpointAlertRecord[]>([]);
 
   useEffect(() => {
-    if (!isFirebaseConfigured || !user?.uid) {
-      setEndpoints([]);
+    if (!isFirebaseConfigured || !user?.uid || !selectedEndpoint) {
+      setFirestoreAlerts([]);
       return;
     }
-    return subscribeEndpoints(user.uid, setEndpoints);
-  }, [user?.uid]);
-
-  useEffect(() => {
-    if (!isFirebaseConfigured || !user?.uid || endpoints.length === 0) {
-      setAlertsByEndpoint({});
-      return;
-    }
-    const unsubs = endpoints.map((ep) =>
-      subscribeEndpointAlerts(user.uid, ep.endpointId, (list) => {
-        setAlertsByEndpoint((prev) => ({ ...prev, [ep.endpointId]: list }));
-      })
-    );
-    return () => unsubs.forEach((u) => u());
-  }, [user?.uid, endpoints]);
-
-  const firestoreAlerts = Object.values(alertsByEndpoint)
-    .flat()
-    .sort((a, b) => b.eventTime.getTime() - a.eventTime.getTime());
+    return subscribeEndpointAlerts(user.uid, selectedEndpoint.endpointId, setFirestoreAlerts);
+  }, [user?.uid, selectedEndpoint]);
 
   const criticalCount = isFirebaseConfigured
     ? firestoreAlerts.filter((a) => a.severity === "critical").length
@@ -83,20 +66,25 @@ const ThreatsPage = () => {
         <div>
           <h1 className="text-2xl font-bold text-foreground">Threat Detection &amp; Alerts</h1>
           <p className="text-muted-foreground text-sm">
-            Evidence-backed security incidents reported by enrolled Windows endpoints
+            Evidence-backed alerts reported exclusively for{" "}
+            <strong className="text-foreground">{selectedEndpoint?.hostname || "selected endpoint"}</strong>
           </p>
         </div>
         <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-muted/40 border border-border/50 self-start">
           <Server className="w-4 h-4 text-primary" />
           <span className="text-xs font-mono text-muted-foreground">
             {isFirebaseConfigured
-              ? `${endpoints.length} FIRESTORE ENDPOINT(S)`
+              ? selectedEndpoint
+                ? `${selectedEndpoint.hostname} (${selectedEndpoint.computedStatus.toUpperCase()})`
+                : "NO ENDPOINT SELECTED"
               : connectionStatus === "connected"
                 ? "LIVE STREAM"
                 : "STREAM OFFLINE"}
           </span>
         </div>
       </div>
+
+      <EndpointSelectorBar contextLabel="Threats" />
 
       <motion.div
         initial={{ opacity: 0, y: 10 }}
@@ -135,7 +123,9 @@ const ThreatsPage = () => {
 
       <div className="space-y-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-foreground">Reported Alerts</h2>
+          <h2 className="text-lg font-semibold text-foreground">
+            Reported Alerts {selectedEndpoint ? `— ${selectedEndpoint.hostname}` : ""}
+          </h2>
           <span className="text-xs font-mono text-muted-foreground">{totalCount} recorded</span>
         </div>
 
@@ -145,7 +135,7 @@ const ThreatsPage = () => {
             <p className="font-mono text-sm text-foreground">No security alerts recorded</p>
             <p className="text-xs mt-1">
               {isFirebaseConfigured
-                ? "Genuine detection alerts uploaded by enrolled Windows agents will appear here."
+                ? `No alerts reported yet by ${selectedEndpoint?.hostname || "this endpoint"}.`
                 : "Configure Firebase or connect a live stream to view alerts."}
             </p>
           </div>
@@ -163,7 +153,7 @@ const ThreatsPage = () => {
                     </span>
                     <span className="font-semibold text-sm text-foreground">{al.ruleId}</span>
                     <span className="text-xs font-mono text-muted-foreground">
-                      Endpoint: {al.endpointId.slice(0, 12)}
+                      Endpoint: {selectedEndpoint?.hostname || al.endpointId.slice(0, 12)}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">

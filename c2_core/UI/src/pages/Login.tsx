@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { useNavigate, Link, useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Shield, Lock, Mail, AlertTriangle, Eye, EyeOff, Info, UserPlus, LogIn } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -7,19 +7,22 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { CyberBackground } from "@/components/ui/CyberBackground";
 import { useToast } from "@/hooks/use-toast";
-import { mapFirebaseAuthError, useAuth } from "@/context/AuthContext";
+import { AuthPersistenceMode, mapFirebaseAuthError, useAuth } from "@/context/AuthContext";
 
 const Login = () => {
+  const [searchParams] = useSearchParams();
   const [mode, setMode] = useState<"signin" | "register">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [persistenceChoice, setPersistenceChoice] = useState<AuthPersistenceMode>("local");
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const navigate = useNavigate();
   const { toast } = useToast();
-  const { user, isConfigured, signIn, register } = useAuth();
+  const { user, isConfigured, signIn, register, sessionExpiredReason, clearExpiredReason } = useAuth();
+  const isIdleExpired = searchParams.get("reason") === "idle_timeout" || sessionExpiredReason === "idle_timeout";
 
   useEffect(() => {
     if (isConfigured && user) {
@@ -61,9 +64,10 @@ const Login = () => {
 
     setIsLoading(true);
     try {
+      clearExpiredReason();
       const authedUser =
         mode === "signin"
-          ? await signIn(email.trim(), password)
+          ? await signIn(email.trim(), password, persistenceChoice)
           : await register(email.trim(), password);
 
       toast({
@@ -169,12 +173,18 @@ const Login = () => {
               <AlertTriangle className="w-4 h-4 text-destructive flex-shrink-0 mt-0.5" />
               <p className="text-xs text-destructive leading-relaxed">{errorBanner}</p>
             </div>
+          ) : isIdleExpired ? (
+            <div className="flex items-start gap-3 p-3 rounded-md bg-warning/15 border border-warning/30 mb-5">
+              <AlertTriangle className="w-5 h-5 text-warning flex-shrink-0 mt-0.5" />
+              <p className="text-xs text-foreground">
+                Your session expired automatically due to inactivity timeout. Sign in again to resume.
+              </p>
+            </div>
           ) : (
             <div className="flex items-start gap-3 p-3 rounded-md bg-warning/10 border border-warning/20 mb-5">
               <AlertTriangle className="w-5 h-5 text-warning flex-shrink-0 mt-0.5" />
               <p className="text-xs text-foreground/80">
-                Authorized personnel only. Authentication is enforced via Firebase
-                Authentication.
+                Authorized personnel only. Protected by Firebase Auth &amp; automatic inactivity timeout.
               </p>
             </div>
           )}
@@ -245,6 +255,21 @@ const Login = () => {
                     className="pl-10 bg-background/60 border-border focus:border-primary focus:ring-primary/20"
                   />
                 </div>
+              </div>
+            )}
+
+            {mode === "signin" && isConfigured && (
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <label htmlFor="persistence-mode">Session Persistence</label>
+                <select
+                  id="persistence-mode"
+                  value={persistenceChoice}
+                  onChange={(e) => setPersistenceChoice(e.target.value as AuthPersistenceMode)}
+                  className="h-8 px-2 rounded border border-border bg-background text-foreground text-xs"
+                >
+                  <option value="local">Standard (idle auto-logout)</option>
+                  <option value="session">Strict (clear on tab/browser close)</option>
+                </select>
               </div>
             )}
 

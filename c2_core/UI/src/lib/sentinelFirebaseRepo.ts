@@ -36,11 +36,36 @@ export interface EndpointConnectionRecord {
   processName?: string;
 }
 
+export interface DeviceSensorsRecord {
+  batteryPercent?: number | null;
+  isCharging?: boolean | null;
+  powerSource?: string;
+  cameraInUse?: boolean;
+  cameraApp?: string;
+  microphoneInUse?: boolean;
+  microphoneApp?: string;
+  locationStatus?: string;
+  firewallProfilesSummary?: string;
+  hostIsolated?: boolean;
+}
+
+export interface OwnerAiSettingsRecord {
+  provider: "groq" | "openai" | "custom";
+  apiKey: string;
+  model: string;
+  customBaseUrl?: string;
+  updatedAt?: Date;
+}
+
 export interface DesiredFirewallPolicyRecord {
   id: string;
   targetEndpointId: string;
   action: string;
   targetIp?: string | null;
+  targetPort?: number | null;
+  protocol?: string | null;
+  programPath?: string | null;
+  profileName?: string | null;
   direction?: string;
   reason: string;
   approved: boolean;
@@ -63,6 +88,7 @@ export interface EndpointRecord {
   pendingQueueCount?: number;
   firewallEnabled?: boolean;
   revoked?: boolean;
+  deviceSensors?: DeviceSensorsRecord;
   activeConnections?: EndpointConnectionRecord[];
   latestMetrics?: {
     cpuPercent: number;
@@ -198,6 +224,28 @@ export function subscribeEndpoints(
           pendingQueueCount: data.pendingQueueCount ?? 0,
           firewallEnabled: data.firewallEnabled,
           revoked: Boolean(data.revoked),
+          deviceSensors: data.deviceSensors
+            ? {
+                batteryPercent:
+                  data.deviceSensors.batteryPercent !== undefined && data.deviceSensors.batteryPercent !== null
+                    ? Number(data.deviceSensors.batteryPercent)
+                    : null,
+                isCharging:
+                  data.deviceSensors.isCharging !== undefined && data.deviceSensors.isCharging !== null
+                    ? Boolean(data.deviceSensors.isCharging)
+                    : null,
+                powerSource: data.deviceSensors.powerSource ? String(data.deviceSensors.powerSource) : undefined,
+                cameraInUse: Boolean(data.deviceSensors.cameraInUse),
+                cameraApp: data.deviceSensors.cameraApp ? String(data.deviceSensors.cameraApp) : undefined,
+                microphoneInUse: Boolean(data.deviceSensors.microphoneInUse),
+                microphoneApp: data.deviceSensors.microphoneApp ? String(data.deviceSensors.microphoneApp) : undefined,
+                locationStatus: data.deviceSensors.locationStatus ? String(data.deviceSensors.locationStatus) : undefined,
+                firewallProfilesSummary: data.deviceSensors.firewallProfilesSummary
+                  ? String(data.deviceSensors.firewallProfilesSummary)
+                  : undefined,
+                hostIsolated: Boolean(data.deviceSensors.hostIsolated),
+              }
+            : undefined,
           activeConnections: Array.isArray(data.activeConnections)
             ? data.activeConnections.map((c: Record<string, unknown>) => ({
                 protocol: String(c.protocol || "TCP"),
@@ -254,11 +302,34 @@ export function subscribeEndpointAlerts(
   });
 }
 
+export type EndpointPolicyAction =
+  | "block_ip"
+  | "unblock_ip"
+  | "block_port"
+  | "unblock_port"
+  | "block_app"
+  | "unblock_app"
+  | "enable_rule"
+  | "disable_rule"
+  | "enable_firewall_profile"
+  | "isolate_host"
+  | "unisolate_host"
+  | "query_status"
+  | "sync_now"
+  | "unenroll_agent"
+  | "lock_screen";
+
 export async function createSafeFirewallPolicy(params: {
   ownerUid: string;
   endpointId: string;
-  action: "block_ip" | "unblock_ip" | "query_status" | "sync_now" | "unenroll_agent";
+  action: EndpointPolicyAction;
   targetIp?: string;
+  targetPort?: number;
+  protocol?: "TCP" | "UDP" | "ANY";
+  programPath?: string;
+  profileName?: "domain" | "private" | "public" | "all";
+  ruleName?: string;
+  direction?: "Inbound" | "Outbound" | "Both";
   reason: string;
   ttlMinutes?: number;
 }): Promise<string> {
@@ -274,7 +345,12 @@ export async function createSafeFirewallPolicy(params: {
       targetEndpointId: params.endpointId,
       action: params.action,
       targetIp: params.targetIp || null,
-      direction: "Outbound",
+      targetPort: params.targetPort ?? null,
+      protocol: params.protocol || null,
+      programPath: params.programPath || null,
+      profileName: params.profileName || null,
+      ruleName: params.ruleName || null,
+      direction: params.direction || "Outbound",
       reason: params.reason.slice(0, 500),
       createdBy: params.ownerUid,
       approved: true,
@@ -295,6 +371,48 @@ export async function createSafeFirewallPolicy(params: {
   });
 
   return policyId;
+}
+
+export function subscribeOwnerAiSettings(
+  ownerUid: string,
+  onUpdate: (settings: OwnerAiSettingsRecord | null) => void
+): Unsubscribe {
+  if (!db) return () => {};
+  return onSnapshot(doc(db, "users", ownerUid, "settings", "ai"), (snap) => {
+    if (!snap.exists()) {
+      onUpdate(null);
+      return;
+    }
+    const d = snap.data();
+    onUpdate({
+      provider: (d.provider as "groq" | "openai" | "custom") || "groq",
+      apiKey: String(d.apiKey || ""),
+      model: String(d.model || "llama-3.3-70b-versatile"),
+      customBaseUrl: d.customBaseUrl ? String(d.customBaseUrl) : undefined,
+      updatedAt: d.updatedAt?.toDate ? d.updatedAt.toDate() : undefined,
+    });
+  });
+}
+
+export async function saveOwnerAiSettings(
+  ownerUid: string,
+  settings: OwnerAiSettingsRecord | null
+): Promise<void> {
+  if (!db) {
+    throw new Error("Firebase Firestore is not configured.");
+  }
+  const ref = doc(db, "users", ownerUid, "settings", "ai");
+  if (!settings || !settings.apiKey.trim()) {
+    await deleteDoc(ref);
+    return;
+  }
+  await setDoc(ref, {
+    provider: settings.provider,
+    apiKey: settings.apiKey.trim(),
+    model: settings.model.trim() || "llama-3.3-70b-versatile",
+    customBaseUrl: settings.customBaseUrl?.trim() || null,
+    updatedAt: serverTimestamp(),
+  });
 }
 
 export async function setEndpointRevoked(
@@ -486,6 +604,10 @@ export function subscribeEndpointPolicies(
         targetEndpointId: String(data.targetEndpointId || endpointId),
         action: String(data.action || ""),
         targetIp: data.targetIp ? String(data.targetIp) : null,
+        targetPort: data.targetPort !== undefined && data.targetPort !== null ? Number(data.targetPort) : null,
+        protocol: data.protocol ? String(data.protocol) : null,
+        programPath: data.programPath ? String(data.programPath) : null,
+        profileName: data.profileName ? String(data.profileName) : null,
         direction: data.direction ? String(data.direction) : "Outbound",
         reason: String(data.reason || ""),
         approved: Boolean(data.approved),

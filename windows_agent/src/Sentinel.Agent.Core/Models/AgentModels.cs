@@ -61,6 +61,17 @@ public sealed class SystemTelemetrySnapshot
     public int ProcessCount { get; set; }
     public bool FirewallEnabled { get; set; }
 
+    public int? BatteryPercent { get; set; }
+    public bool? IsCharging { get; set; }
+    public string PowerSource { get; set; } = "Unknown";
+    public bool CameraInUse { get; set; }
+    public string CameraApp { get; set; } = string.Empty;
+    public bool MicrophoneInUse { get; set; }
+    public string MicrophoneApp { get; set; } = string.Empty;
+    public string LocationStatus { get; set; } = "Unknown";
+    public string FirewallProfilesSummary { get; set; } = string.Empty;
+    public bool HostIsolated { get; set; }
+
     public long NetworkBytesSentPerSec { get; set; }
     public long NetworkBytesReceivedPerSec { get; set; }
     public List<NetworkInterfaceSummary> NetworkInterfaces { get; set; } = new();
@@ -107,8 +118,12 @@ public sealed class FirewallPolicy
 {
     public string PolicyId { get; set; } = string.Empty;
     public string TargetEndpointId { get; set; } = string.Empty;
-    public string Action { get; set; } = string.Empty; // block_ip, unblock_ip, enable_rule, disable_rule, query_status
+    public string Action { get; set; } = string.Empty;
     public string? TargetIp { get; set; }
+    public int? TargetPort { get; set; }
+    public string? Protocol { get; set; }
+    public string? ProgramPath { get; set; }
+    public string? ProfileName { get; set; }
     public string? Direction { get; set; } = "Outbound";
     public string? RuleName { get; set; }
     public string Reason { get; set; } = string.Empty;

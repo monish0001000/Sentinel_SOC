@@ -121,7 +121,7 @@ class FirebaseRestClient(private val config: AgentConfig) {
         val fields = listOf(
             "hostname", "osVersion", "osBuild", "agentVersion", "lastSeenAt",
             "uptimeSeconds", "status", "healthState", "syncState",
-            "pendingQueueCount", "latestMetrics", "activeConnections", "firewallEnabled", "agentIntegrityHash"
+            "pendingQueueCount", "latestMetrics", "activeConnections", "firewallEnabled", "agentIntegrityHash", "deviceSensors"
         )
         val mask = fields.joinToString("&") { "updateMask.fieldPaths=$it" }
         val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}?$mask"
@@ -160,6 +160,18 @@ class FirebaseRestClient(private val config: AgentConfig) {
             .put("networkTxBytesPerSec", intVal(snap.networkTxBytesPerSec))
             .put("networkRxBytesPerSec", intVal(snap.networkRxBytesPerSec))
 
+        val sensorsFields = JSONObject()
+            .put("batteryPercent", snap.batteryPercent?.let { intVal(it.toLong()) } ?: nullVal())
+            .put("isCharging", snap.isCharging?.let { boolVal(it) } ?: nullVal())
+            .put("powerSource", strVal(snap.powerSource))
+            .put("cameraInUse", boolVal(snap.cameraInUse))
+            .put("cameraApp", strVal(snap.cameraApp))
+            .put("microphoneInUse", boolVal(snap.microphoneInUse))
+            .put("microphoneApp", strVal(snap.microphoneApp))
+            .put("locationStatus", strVal(snap.locationStatus))
+            .put("firewallProfilesSummary", strVal(snap.firewallProfilesSummary))
+            .put("hostIsolated", boolVal(snap.hostIsolated))
+
         val payload = JSONObject().put(
             "fields",
             JSONObject()
@@ -175,6 +187,7 @@ class FirebaseRestClient(private val config: AgentConfig) {
                 .put("syncState", strVal(syncState))
                 .put("pendingQueueCount", intVal(pendingQueueCount.toLong()))
                 .put("firewallEnabled", boolVal(snap.firewallEnabled))
+                .put("deviceSensors", JSONObject().put("mapValue", JSONObject().put("fields", sensorsFields)))
                 .put("activeConnections", JSONObject().put("arrayValue", JSONObject().put("values", connValues)))
                 .put("latestMetrics", JSONObject().put("mapValue", JSONObject().put("fields", metricsFields)))
         )
@@ -323,6 +336,7 @@ class FirebaseRestClient(private val config: AgentConfig) {
     private fun intVal(v: Long) = JSONObject().put("integerValue", v.toString())
     private fun doubleVal(v: Double) = JSONObject().put("doubleValue", v)
     private fun tsVal(v: String) = JSONObject().put("timestampValue", v)
+    private fun nullVal() = JSONObject().put("nullValue", JSONObject.NULL)
 
     private fun getStr(f: JSONObject, k: String) = f.optJSONObject(k)?.optString("stringValue", "") ?: ""
     private fun getOptStr(f: JSONObject, k: String) = f.optJSONObject(k)?.optString("stringValue")?.takeIf { it.isNotBlank() }

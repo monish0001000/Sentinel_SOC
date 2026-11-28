@@ -100,7 +100,8 @@ service cloud.firestore {
               'hostname', 'osVersion', 'osBuild', 'agentVersion',
               'lastSeenAt', 'uptimeSeconds', 'status', 'healthState',
               'syncState', 'pendingQueueCount', 'latestMetrics',
-              'networkInterfaces', 'activeConnections', 'firewallEnabled', 'agentIntegrityHash'
+              'networkInterfaces', 'activeConnections', 'firewallEnabled',
+              'agentIntegrityHash', 'deviceSensors'
             ])
             && request.resource.data.lastSeenAt is timestamp);
 
@@ -138,12 +139,20 @@ service cloud.firestore {
           allow update, delete: if isOwner(uid);
         }
 
-        // Desired firewall policies (written ONLY by owner; read-only by agent)
+        // Desired firewall & control policies (written ONLY by owner; read-only by agent)
         match /policies/{policyId} {
           allow read: if isOwner(uid) || isEnrolledAgent(uid, endpointId);
           allow create, update: if isOwner(uid)
             && request.resource.data.targetEndpointId == endpointId
-            && request.resource.data.action in ['block_ip', 'unblock_ip', 'enable_rule', 'disable_rule', 'query_status', 'sync_now', 'unenroll_agent']
+            && request.resource.data.action in [
+              'block_ip', 'unblock_ip',
+              'block_port', 'unblock_port',
+              'block_app', 'unblock_app',
+              'enable_rule', 'disable_rule',
+              'enable_firewall_profile',
+              'isolate_host', 'unisolate_host',
+              'query_status', 'sync_now', 'unenroll_agent', 'lock_screen'
+            ]
             && request.resource.data.createdBy == uid
             && request.resource.data.expiresAt is timestamp
             && request.resource.data.approved == true;
@@ -160,6 +169,11 @@ service cloud.firestore {
             && request.resource.data.acknowledgedAt is timestamp;
           allow update, delete: if isOwner(uid);
         }
+      }
+
+      // Owner-only private console settings (security timeout, private AI config)
+      match /settings/{settingId} {
+        allow read, write: if isOwner(uid);
       }
 
       // Audit log (owner-only)

@@ -2,7 +2,7 @@ import { Navigate, Outlet } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 
 const ProtectedRoute = () => {
-  const { user, loading, isConfigured } = useAuth();
+  const { user, loading, isConfigured, sessionExpiredReason } = useAuth();
 
   if (loading) {
     return (
@@ -13,7 +13,8 @@ const ProtectedRoute = () => {
   }
 
   if (!isConfigured || !user) {
-    return <Navigate to="/login" replace />;
+    const suffix = sessionExpiredReason === "idle_timeout" ? "?reason=idle_timeout" : "";
+    return <Navigate to={`/login${suffix}`} replace />;
   }
 
   return <Outlet />;

@@ -20,20 +20,26 @@ import {
   CheckCircle2,
   XCircle,
   AlertTriangle,
+  Battery,
+  Camera,
+  Mic,
+  MapPin,
+  Lock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import { useAuth } from "@/context/AuthContext";
+import { useSelectedEndpoint } from "@/context/EndpointContext";
 import {
   createSafeFirewallPolicy,
   EndpointAlertRecord,
   EndpointComputedStatus,
+  EndpointPolicyAction,
   EndpointRecord,
   FirewallPolicyAck,
   removeEndpointCompletely,
   setEndpointRevoked,
   subscribeEndpointAlerts,
-  subscribeEndpoints,
   subscribePolicyAcks,
 } from "@/lib/sentinelFirebaseRepo";
 import { useWebSocket } from "@/hooks/useWebSocket";
@@ -54,9 +60,8 @@ const NodesPage = () => {
   const { agents: wsAgents } = useWebSocket();
   const { user } = useAuth();
   const { toast } = useToast();
+  const { endpoints, selectedEndpointId, selectEndpoint } = useSelectedEndpoint();
 
-  const [endpoints, setEndpoints] = useState<EndpointRecord[]>([]);
-  const [selectedEndpointId, setSelectedEndpointId] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<EndpointAlertRecord[]>([]);
   const [acks, setAcks] = useState<FirewallPolicyAck[]>([]);
 
@@ -66,24 +71,6 @@ const NodesPage = () => {
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
 
   const currentUid = user?.uid;
-
-  useEffect(() => {
-    if (!isFirebaseConfigured || !currentUid) {
-      setEndpoints([]);
-      return;
-    }
-    const unsub = subscribeEndpoints(
-      currentUid,
-      (list) => setEndpoints(list),
-      (err) =>
-        toast({
-          title: "Firestore Subscription Error",
-          description: err.message,
-          variant: "destructive",
-        })
-    );
-    return () => unsub();
-  }, [currentUid, toast]);
 
   const displayList: EndpointRecord[] = isFirebaseConfigured
     ? endpoints
@@ -137,7 +124,7 @@ const NodesPage = () => {
 
   const queueControlAction = async (
     ep: EndpointRecord,
-    action: "sync_now" | "query_status" | "unenroll_agent",
+    action: EndpointPolicyAction,
     reason: string
   ) => {
     if (!currentUid) return;
@@ -151,8 +138,13 @@ const NodesPage = () => {
         ttlMinutes: 15,
       });
       toast({
-        title: action === "unenroll_agent" ? "Remote unenroll sent" : "Control command queued",
-        description: `Command ${action} (${policyId.slice(0, 14)}) queued for ${ep.hostname}. Agent polls every 15s.`,
+        title:
+          action === "unenroll_agent"
+            ? "Remote unenroll sent"
+            : action === "lock_screen"
+              ? "Screen Lock queued"
+              : "Control command queued",
+        description: `Command ${action} (${policyId.slice(0, 14)}) queued for ${ep.hostname}. Polls every 15s.`,
       });
     } catch (err: unknown) {
       toast({
@@ -202,16 +194,13 @@ const NodesPage = () => {
         });
         toast({
           title: "Unenroll command sent",
-          description: `${ep.hostname} will wipe its local identity and stop its service within ~15s. Click "Delete Record Now" once you want to remove the row from the console.`,
+          description: `${ep.hostname} will wipe its local identity and stop its service within ~15s. Click "Delete Record Now" to remove the row.`,
         });
         setConfirmRemoveId(null);
         return;
       }
 
       await removeEndpointCompletely(currentUid, ep.endpointId, ep.hostname);
-      if (selectedEndpointId === ep.endpointId) {
-        setSelectedEndpointId(null);
-      }
       setConfirmRemoveId(null);
       toast({
         title: "Endpoint removed",
@@ -245,6 +234,7 @@ const NodesPage = () => {
         endpointId: selectedEndpoint.endpointId,
         action,
         targetIp: blockIp.trim(),
+        direction: "Outbound",
         reason: blockReason.trim(),
         ttlMinutes: 60,
       });
@@ -277,7 +267,7 @@ const NodesPage = () => {
             Enrolled Endpoints (EDR)
           </h1>
           <p className="text-muted-foreground font-mono text-xs mt-1">
-            WINDOWS &amp; ANDROID TELEMETRY, LIVE CONTROLS, FIREWALL ENFORCEMENT &amp; LIFECYCLE
+            WINDOWS &amp; ANDROID TELEMETRY, HARDWARE SENSORS, REMOTE LOCK &amp; LIFECYCLE
           </p>
         </div>
 
@@ -307,10 +297,11 @@ const NodesPage = () => {
           const badge = STATUS_BADGE[ep.computedStatus] || STATUS_BADGE.offline;
           const isMobile = ep.osVersion.toLowerCase().includes("android");
           const isConfirmingRemove = confirmRemoveId === ep.endpointId;
+          const s = ep.deviceSensors;
           return (
             <div
               key={ep.id}
-              onClick={() => setSelectedEndpointId(ep.endpointId)}
+              onClick={() => selectEndpoint(ep.endpointId)}
               className={cn(
                 "glass-card p-6 rounded-xl border cursor-pointer transition-all hover:border-primary/60 flex flex-col justify-between gap-4",
                 selectedEndpoint?.endpointId === ep.endpointId
@@ -378,10 +369,42 @@ const NodesPage = () => {
                     </div>
                   )}
 
+                  {/* Live Sensor Chips */}
+                  {s && (
+                    <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted/60 border border-border/50">
+                        <Battery className="w-3 h-3 text-success" />
+                        {s.batteryPercent != null ? `${s.batteryPercent}%` : "AC"}
+                      </span>
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1 px-2 py-0.5 rounded border",
+                          s.cameraInUse
+                            ? "bg-warning/15 border-warning/40 text-warning"
+                            : "bg-muted/60 border-border/50 text-muted-foreground"
+                        )}
+                      >
+                        <Camera className="w-3 h-3" />
+                        {s.cameraInUse ? `CAM: ${s.cameraApp || "ON"}` : "Cam Off"}
+                      </span>
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1 px-2 py-0.5 rounded border",
+                          s.microphoneInUse
+                            ? "bg-warning/15 border-warning/40 text-warning"
+                            : "bg-muted/60 border-border/50 text-muted-foreground"
+                        )}
+                      >
+                        <Mic className="w-3 h-3" />
+                        {s.microphoneInUse ? `MIC: ${s.microphoneApp || "ON"}` : "Mic Off"}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1">
                     <span className="flex items-center gap-1">
                       <RefreshCw className="w-3 h-3" />
-                      {(ep.activeConnections || []).length} sockets • Sync: {ep.syncState || "unknown"}
+                      {(ep.activeConnections || []).length} sockets · {ep.syncState || "unknown"}
                     </span>
                     <span className="flex items-center gap-1">
                       {ep.firewallEnabled ? (
@@ -407,11 +430,23 @@ const NodesPage = () => {
                       className="h-7 text-xs gap-1"
                       disabled={Boolean(busyAction) || Boolean(ep.revoked)}
                       onClick={() =>
-                        queueControlAction(ep, "sync_now", "Manual telemetry & connection refresh from EDR console")
+                        queueControlAction(ep, "sync_now", "Manual telemetry & sensor refresh")
                       }
                     >
                       <RefreshCw className="w-3 h-3" />
-                      Sync Now
+                      Sync
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs gap-1"
+                      disabled={Boolean(busyAction) || Boolean(ep.revoked)}
+                      onClick={() =>
+                        queueControlAction(ep, "lock_screen", "Remote screen lock from EDR card")
+                      }
+                    >
+                      <Lock className="w-3 h-3 text-destructive" />
+                      Lock
                     </Button>
                     <Button
                       size="sm"
@@ -428,7 +463,7 @@ const NodesPage = () => {
                       ) : (
                         <>
                           <PauseCircle className="w-3 h-3 text-warning" />
-                          Pause / Revoke
+                          Pause
                         </>
                       )}
                     </Button>
@@ -515,67 +550,82 @@ const NodesPage = () => {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 pt-4">
           <div className="glass-card p-5 rounded-xl border border-border/60 space-y-3">
             <h3 className="font-bold text-sm uppercase tracking-wider">
-              Endpoint Controls — {selectedEndpoint.hostname}
+              Controls &amp; Sensors — {selectedEndpoint.hostname}
             </h3>
-            <p className="text-xs text-muted-foreground">
-              Commands are queued in Firestore and executed by the running Windows or Android agent every 15s.
-            </p>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="p-2.5 rounded-lg bg-muted/40 border border-border/50">
+                <p className="text-muted-foreground flex items-center gap-1"><Battery className="w-3.5 h-3.5" /> Battery</p>
+                <p className="font-semibold mt-0.5">
+                  {selectedEndpoint.deviceSensors?.batteryPercent != null
+                    ? `${selectedEndpoint.deviceSensors.batteryPercent}% (${selectedEndpoint.deviceSensors.isCharging ? "Charging" : "Battery"})`
+                    : selectedEndpoint.deviceSensors?.powerSource || "Pending v1.1.0+"}
+                </p>
+              </div>
+              <div className="p-2.5 rounded-lg bg-muted/40 border border-border/50">
+                <p className="text-muted-foreground flex items-center gap-1"><MapPin className="w-3.5 h-3.5" /> Location</p>
+                <p className="font-semibold mt-0.5 truncate" title={selectedEndpoint.deviceSensors?.locationStatus}>
+                  {selectedEndpoint.deviceSensors?.locationStatus || "Pending v1.1.0+"}
+                </p>
+              </div>
+              <div className="p-2.5 rounded-lg bg-muted/40 border border-border/50">
+                <p className="text-muted-foreground flex items-center gap-1"><Camera className="w-3.5 h-3.5" /> Camera</p>
+                <p className="font-semibold mt-0.5">
+                  {selectedEndpoint.deviceSensors?.cameraInUse
+                    ? `Active (${selectedEndpoint.deviceSensors.cameraApp || "App"})`
+                    : "Idle / Off"}
+                </p>
+              </div>
+              <div className="p-2.5 rounded-lg bg-muted/40 border border-border/50">
+                <p className="text-muted-foreground flex items-center gap-1"><Mic className="w-3.5 h-3.5" /> Mic</p>
+                <p className="font-semibold mt-0.5">
+                  {selectedEndpoint.deviceSensors?.microphoneInUse
+                    ? `Active (${selectedEndpoint.deviceSensors.microphoneApp || "App"})`
+                    : "Idle / Off"}
+                </p>
+              </div>
+            </div>
+
             <div className="flex flex-wrap gap-2">
               <Button
                 size="sm"
                 variant="outline"
                 disabled={Boolean(busyAction) || Boolean(selectedEndpoint.revoked)}
                 onClick={() =>
-                  queueControlAction(
-                    selectedEndpoint,
-                    "sync_now",
-                    "Immediate telemetry & active sockets sync"
-                  )
+                  queueControlAction(selectedEndpoint, "sync_now", "Immediate telemetry & sensors sync")
                 }
                 className="gap-1.5"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                Force Sync Now
+                Force Sync
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={Boolean(busyAction) || Boolean(selectedEndpoint.revoked)}
+                onClick={() =>
+                  queueControlAction(selectedEndpoint, "lock_screen", "Remote screen lock from EDR details panel")
+                }
+                className="gap-1.5"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Lock Screen
               </Button>
               <Button
                 size="sm"
                 variant="outline"
                 disabled={Boolean(busyAction) || Boolean(selectedEndpoint.revoked)}
                 onClick={() =>
-                  queueControlAction(
-                    selectedEndpoint,
-                    "query_status",
-                    "Query host firewall rules and posture"
-                  )
+                  queueControlAction(selectedEndpoint, "query_status", "Query host firewall rules and posture")
                 }
                 className="gap-1.5"
               >
                 <Terminal className="w-3.5 h-3.5" />
-                Query Firewall Rules
-              </Button>
-              <Button
-                size="sm"
-                variant={selectedEndpoint.revoked ? "default" : "secondary"}
-                disabled={Boolean(busyAction)}
-                onClick={() => handleToggleRevoke(selectedEndpoint)}
-                className="gap-1.5"
-              >
-                {selectedEndpoint.revoked ? (
-                  <>
-                    <PlayCircle className="w-3.5 h-3.5" />
-                    Resume Access
-                  </>
-                ) : (
-                  <>
-                    <PauseCircle className="w-3.5 h-3.5" />
-                    Pause / Revoke Access
-                  </>
-                )}
+                Query Firewall
               </Button>
             </div>
 
             <div className="pt-2 border-t border-border/50 space-y-2">
-              <p className="text-xs font-semibold">Outbound IP Firewall Control (Allowlisted)</p>
+              <p className="text-xs font-semibold">Quick Outbound IP Block / Unblock</p>
               <Input
                 value={blockIp}
                 onChange={(e) => setBlockIp(e.target.value)}
@@ -632,7 +682,7 @@ const NodesPage = () => {
                         {ack.acknowledgedAt.toLocaleTimeString()}
                       </span>
                     </div>
-                    <p className="text-muted-foreground">{ack.message}</p>
+                    <p className="text-muted-foreground whitespace-pre-wrap">{ack.message}</p>
                   </div>
                 ))}
               </div>

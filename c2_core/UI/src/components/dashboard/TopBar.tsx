@@ -14,7 +14,7 @@ interface TopBarProps {
 
 export const TopBar = ({ onMenuClick }: TopBarProps) => {
   const { connectionStatus, isConfigured: wsConfigured, reconnect, stats } = useWebSocket();
-  const { user } = useAuth();
+  const { user, remainingIdleSeconds, isConfigured: authConfigured } = useAuth();
   const [currentTime, setCurrentTime] = useState(new Date());
   const [endpoints, setEndpoints] = useState<EndpointRecord[]>([]);
 
@@ -98,6 +98,14 @@ export const TopBar = ({ onMenuClick }: TopBarProps) => {
         <div className="hidden lg:flex items-center gap-2 text-xs text-muted-foreground font-mono">
           <Clock className="w-3.5 h-3.5 text-primary" />
           <span>{currentTime.toLocaleTimeString()}</span>
+          {authConfigured && user && (
+            <span
+              title="Inactivity auto-lock countdown"
+              className="px-2 py-0.5 rounded bg-muted/60 border border-border/60 text-[10px]"
+            >
+              Lock {Math.floor(remainingIdleSeconds / 60)}m
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2.5 pl-3 md:pl-4 border-l border-border/50">

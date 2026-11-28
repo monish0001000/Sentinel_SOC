@@ -2,15 +2,15 @@ import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import { Radio, Shield, AlertTriangle, Activity, Zap } from "lucide-react";
 import { LiveLogViewer } from "@/components/dashboard/LiveLogViewer";
+import { EndpointSelectorBar } from "@/components/dashboard/EndpointSelectorBar";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { useAuth } from "@/context/AuthContext";
+import { useSelectedEndpoint } from "@/context/EndpointContext";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import {
   AuditLogRecord,
   EndpointAlertRecord,
-  EndpointRecord,
   subscribeEndpointAlerts,
-  subscribeEndpoints,
   subscribeUserAuditLogs,
 } from "@/lib/sentinelFirebaseRepo";
 import { useToast } from "@/hooks/use-toast";
@@ -21,102 +21,99 @@ const LogsPage = () => {
   const { logs: wsLogs, stats: wsStats, connectionStatus } = useWebSocket();
   const { user } = useAuth();
   const { toast } = useToast();
+  const { selectedEndpoint } = useSelectedEndpoint();
 
-  const [endpoints, setEndpoints] = useState<EndpointRecord[]>([]);
-  const [alertsByEndpoint, setAlertsByEndpoint] = useState<Record<string, EndpointAlertRecord[]>>({});
+  const [alerts, setAlerts] = useState<EndpointAlertRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
 
   useEffect(() => {
     if (!isFirebaseConfigured || !user?.uid) {
-      setEndpoints([]);
       setAuditLogs([]);
       return;
     }
-    const unsubEp = subscribeEndpoints(user.uid, setEndpoints);
-    const unsubAudit = subscribeUserAuditLogs(user.uid, setAuditLogs);
-    return () => {
-      unsubEp();
-      unsubAudit();
-    };
+    return subscribeUserAuditLogs(user.uid, setAuditLogs);
   }, [user?.uid]);
 
   useEffect(() => {
-    if (!isFirebaseConfigured || !user?.uid || endpoints.length === 0) {
-      setAlertsByEndpoint({});
+    if (!isFirebaseConfigured || !user?.uid || !selectedEndpoint) {
+      setAlerts([]);
       return;
     }
-    const unsubs = endpoints.map((ep) =>
-      subscribeEndpointAlerts(user.uid, ep.endpointId, (list) => {
-        setAlertsByEndpoint((prev) => ({ ...prev, [ep.endpointId]: list }));
-      })
+    return subscribeEndpointAlerts(user.uid, selectedEndpoint.endpointId, setAlerts);
+  }, [user?.uid, selectedEndpoint]);
+
+  const scopedAuditLogs = useMemo(() => {
+    if (!selectedEndpoint) return [];
+    return auditLogs.filter(
+      (a) => !a.targetEndpointId || a.targetEndpointId === selectedEndpoint.endpointId
     );
-    return () => unsubs.forEach((u) => u());
-  }, [user?.uid, endpoints]);
+  }, [auditLogs, selectedEndpoint]);
 
   const firestoreLogs: LogEntry[] = useMemo(() => {
+    if (!selectedEndpoint) return [];
     const entries: { sortMs: number; entry: LogEntry }[] = [];
 
-    endpoints.forEach((ep) => {
-      if (ep.lastSeenAt) {
-        entries.push({
-          sortMs: ep.lastSeenAt.getTime(),
-          entry: {
-            id: `hb-${ep.endpointId}-${ep.lastSeenAt.getTime()}`,
-            timestamp: ep.lastSeenAt.toLocaleTimeString(),
-            level: ep.computedStatus === "error" ? "error" : "info",
-            source: ep.hostname,
-            status: ep.computedStatus === "online" ? "observed" : "suspicious",
-            message: `Heartbeat ${ep.computedStatus.toUpperCase()} — CPU ${ep.latestMetrics?.cpuPercent?.toFixed(1) ?? "—"}%, RAM ${ep.latestMetrics?.memoryPercent?.toFixed(1) ?? "—"}%, FW ${ep.firewallEnabled ? "ON" : "OFF"}, ${(ep.activeConnections || []).length} TCP sockets`,
-          },
-        });
-      }
+    if (selectedEndpoint.lastSeenAt) {
+      const s = selectedEndpoint.deviceSensors;
+      const sensorPart = s
+        ? ` | Bat ${s.batteryPercent ?? "AC"}% · Cam ${s.cameraInUse ? "ON" : "OFF"} · Mic ${s.microphoneInUse ? "ON" : "OFF"}`
+        : "";
+      entries.push({
+        sortMs: selectedEndpoint.lastSeenAt.getTime(),
+        entry: {
+          id: `hb-${selectedEndpoint.endpointId}-${selectedEndpoint.lastSeenAt.getTime()}`,
+          timestamp: selectedEndpoint.lastSeenAt.toLocaleTimeString(),
+          level: selectedEndpoint.computedStatus === "error" ? "error" : "info",
+          source: selectedEndpoint.hostname,
+          status: selectedEndpoint.computedStatus === "online" ? "observed" : "suspicious",
+          message: `Heartbeat ${selectedEndpoint.computedStatus.toUpperCase()} — CPU ${selectedEndpoint.latestMetrics?.cpuPercent?.toFixed(1) ?? "—"}%, RAM ${selectedEndpoint.latestMetrics?.memoryPercent?.toFixed(1) ?? "—"}%, FW ${selectedEndpoint.firewallEnabled ? "ON" : "OFF"}, ${(selectedEndpoint.activeConnections || []).length} TCP sockets${sensorPart}`,
+        },
+      });
+    }
 
-      (ep.activeConnections || []).slice(0, 10).forEach((conn, idx) => {
-        entries.push({
-          sortMs: (ep.lastSeenAt?.getTime() || Date.now()) - idx,
-          entry: {
-            id: `conn-${ep.endpointId}-${idx}-${conn.remoteAddress}-${conn.remotePort}`,
-            timestamp: ep.lastSeenAt ? ep.lastSeenAt.toLocaleTimeString() : "Recent",
-            level: "info",
-            source: conn.processName || ep.hostname,
-            protocol: conn.protocol,
-            port: conn.remotePort,
-            ip: conn.remoteAddress,
-            status: "observed",
-            message: `${conn.processName || "Process"} -> ${conn.remoteHost || conn.remoteAddress}:${conn.remotePort} (${conn.state})`,
-          },
-        });
+    (selectedEndpoint.activeConnections || []).slice(0, 20).forEach((conn, idx) => {
+      entries.push({
+        sortMs: (selectedEndpoint.lastSeenAt?.getTime() || Date.now()) - idx,
+        entry: {
+          id: `conn-${selectedEndpoint.endpointId}-${idx}-${conn.remoteAddress}-${conn.remotePort}`,
+          timestamp: selectedEndpoint.lastSeenAt ? selectedEndpoint.lastSeenAt.toLocaleTimeString() : "Recent",
+          level: "info",
+          source: conn.processName || selectedEndpoint.hostname,
+          protocol: conn.protocol,
+          port: conn.remotePort,
+          ip: conn.remoteAddress,
+          status: "observed",
+          message: `${conn.processName || "Process"} -> ${conn.remoteHost || conn.remoteAddress}:${conn.remotePort} (${conn.state})`,
+        },
       });
     });
 
-    Object.values(alertsByEndpoint)
-      .flat()
-      .forEach((al) => {
-        entries.push({
-          sortMs: al.eventTime.getTime(),
-          entry: {
-            id: `al-${al.id}`,
-            timestamp: al.eventTime.toLocaleTimeString(),
-            level:
-              al.severity === "critical"
-                ? "critical"
-                : al.severity === "high"
-                  ? "error"
-                  : "warning",
-            source: al.ruleId,
-            status: al.enforced ? "blocked" : "suspicious",
-            message: `${al.reason} (Endpoint ${al.endpointId.slice(0, 10)})`,
-          },
-        });
+    alerts.forEach((al) => {
+      entries.push({
+        sortMs: al.eventTime.getTime(),
+        entry: {
+          id: `al-${al.id}`,
+          timestamp: al.eventTime.toLocaleTimeString(),
+          level:
+            al.severity === "critical"
+              ? "critical"
+              : al.severity === "high"
+                ? "error"
+                : "warning",
+          source: al.ruleId,
+          status: al.enforced ? "blocked" : "suspicious",
+          message: al.reason,
+        },
       });
+    });
 
-    auditLogs.forEach((au) => {
+    scopedAuditLogs.forEach((au) => {
       entries.push({
         sortMs: au.createdAt.getTime(),
         entry: {
           id: `aud-${au.id}`,
           timestamp: au.createdAt.toLocaleTimeString(),
-          level: au.action.includes("block") ? "warning" : "info",
+          level: au.action.includes("block") || au.action.includes("isolate") ? "warning" : "info",
           source: "Audit",
           ip: au.targetIp || undefined,
           status: au.action.includes("block") ? "blocked" : "observed",
@@ -129,14 +126,13 @@ const LogsPage = () => {
       .sort((a, b) => b.sortMs - a.sortMs)
       .map((x) => x.entry)
       .slice(0, 100);
-  }, [endpoints, alertsByEndpoint, auditLogs]);
+  }, [selectedEndpoint, alerts, scopedAuditLogs]);
 
   const logs = isFirebaseConfigured ? firestoreLogs : wsLogs;
-  const anyOnline = endpoints.some((e) => e.computedStatus === "online");
-  const isLive = isFirebaseConfigured ? anyOnline : connectionStatus === "connected";
-
-  const alertCount = Object.values(alertsByEndpoint).flat().length;
-  const tcpCount = endpoints.reduce((sum, ep) => sum + (ep.activeConnections?.length || 0), 0);
+  const isLive = isFirebaseConfigured
+    ? selectedEndpoint?.computedStatus === "online"
+    : connectionStatus === "connected";
+  const tcpCount = selectedEndpoint?.activeConnections?.length || 0;
 
   const handleLogClick = (log: LogEntry) => {
     toast({
@@ -164,22 +160,25 @@ const LogsPage = () => {
                   isLive ? "text-success" : "text-muted-foreground"
                 }`}
               >
-                {isLive ? "FIRESTORE LIVE" : endpoints.length > 0 ? "AWAITING HEARTBEAT" : "NO ENDPOINTS"}
+                {isLive ? "FIRESTORE LIVE" : selectedEndpoint ? selectedEndpoint.computedStatus.toUpperCase() : "NO ENDPOINTS"}
               </span>
             </div>
           </div>
           <p className="text-muted-foreground text-sm mt-1">
-            Real endpoint heartbeats, TCP connection metadata, Windows security alerts, and audit events
+            Live heartbeats, socket events, alerts, and actions strictly for{" "}
+            <strong className="text-foreground">{selectedEndpoint?.hostname || "selected endpoint"}</strong>
           </p>
         </div>
 
         <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-muted/40 border border-border/60 self-start">
           <Zap className={isLive ? "w-4 h-4 text-success live-pulse" : "w-4 h-4 text-muted-foreground"} />
           <span className="text-xs font-mono text-muted-foreground">
-            {isFirebaseConfigured ? `${endpoints.length} ENDPOINT(S)` : "OFFLINE"}
+            {isFirebaseConfigured ? (selectedEndpoint?.hostname || "UNSELECTED") : "OFFLINE"}
           </span>
         </div>
       </div>
+
+      <EndpointSelectorBar contextLabel="Live Logs" />
 
       <motion.div
         initial={{ opacity: 0, y: 10 }}
@@ -203,7 +202,7 @@ const LogsPage = () => {
             <span className="text-[10px] text-muted-foreground font-medium uppercase">Audit Actions</span>
           </div>
           <AnimatedCounter
-            value={isFirebaseConfigured ? auditLogs.length : wsStats.threatsBlocked}
+            value={isFirebaseConfigured ? scopedAuditLogs.length : wsStats.threatsBlocked}
             className="text-lg font-bold font-mono text-destructive"
           />
         </div>
@@ -214,7 +213,7 @@ const LogsPage = () => {
             <span className="text-[10px] text-muted-foreground font-medium uppercase">Security Alerts</span>
           </div>
           <AnimatedCounter
-            value={isFirebaseConfigured ? alertCount : wsStats.suspicious}
+            value={isFirebaseConfigured ? alerts.length : wsStats.suspicious}
             className="text-lg font-bold font-mono text-warning"
           />
         </div>

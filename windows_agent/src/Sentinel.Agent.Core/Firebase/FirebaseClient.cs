@@ -177,7 +177,7 @@ public sealed class FirebaseClient : IDisposable
         {
             "hostname", "osVersion", "osBuild", "agentVersion", "lastSeenAt",
             "uptimeSeconds", "status", "healthState", "syncState",
-            "pendingQueueCount", "latestMetrics", "activeConnections", "firewallEnabled", "agentIntegrityHash"
+            "pendingQueueCount", "latestMetrics", "activeConnections", "firewallEnabled", "agentIntegrityHash", "deviceSensors"
         }.Select(f => $"updateMask.fieldPaths={f}"));
 
         var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}?{mask}";
@@ -220,6 +220,25 @@ public sealed class FirebaseClient : IDisposable
                 syncState = StringVal(syncState),
                 pendingQueueCount = IntVal(pendingQueueCount),
                 firewallEnabled = BoolVal(snap.FirewallEnabled),
+                deviceSensors = new
+                {
+                    mapValue = new
+                    {
+                        fields = new Dictionary<string, object>
+                        {
+                            ["batteryPercent"] = snap.BatteryPercent.HasValue ? IntVal(snap.BatteryPercent.Value) : new { nullValue = (string?)null },
+                            ["isCharging"] = snap.IsCharging.HasValue ? BoolVal(snap.IsCharging.Value) : new { nullValue = (string?)null },
+                            ["powerSource"] = StringVal(snap.PowerSource),
+                            ["cameraInUse"] = BoolVal(snap.CameraInUse),
+                            ["cameraApp"] = StringVal(snap.CameraApp),
+                            ["microphoneInUse"] = BoolVal(snap.MicrophoneInUse),
+                            ["microphoneApp"] = StringVal(snap.MicrophoneApp),
+                            ["locationStatus"] = StringVal(snap.LocationStatus),
+                            ["firewallProfilesSummary"] = StringVal(snap.FirewallProfilesSummary),
+                            ["hostIsolated"] = BoolVal(snap.HostIsolated)
+                        }
+                    }
+                },
                 activeConnections = new
                 {
                     arrayValue = new
@@ -353,6 +372,10 @@ public sealed class FirebaseClient : IDisposable
                     TargetEndpointId = GetStr(f, "targetEndpointId"),
                     Action = GetStr(f, "action"),
                     TargetIp = GetOptStr(f, "targetIp"),
+                    TargetPort = GetOptInt(f, "targetPort"),
+                    Protocol = GetOptStr(f, "protocol"),
+                    ProgramPath = GetOptStr(f, "programPath"),
+                    ProfileName = GetOptStr(f, "profileName"),
                     Direction = GetOptStr(f, "direction") ?? "Outbound",
                     RuleName = GetOptStr(f, "ruleName"),
                     Reason = GetStr(f, "reason"),
@@ -420,6 +443,14 @@ public sealed class FirebaseClient : IDisposable
 
     private static string? GetOptStr(JsonElement f, string key) =>
         f.TryGetProperty(key, out var p) && p.TryGetProperty("stringValue", out var sv) ? sv.GetString() : null;
+
+    private static int? GetOptInt(JsonElement f, string key)
+    {
+        if (f.TryGetProperty(key, out var p) && p.TryGetProperty("integerValue", out var iv) &&
+            int.TryParse(iv.ValueKind == JsonValueKind.String ? iv.GetString() : iv.GetRawText(), out var parsed))
+            return parsed;
+        return null;
+    }
 
     private static bool GetBool(JsonElement f, string key) =>
         f.TryGetProperty(key, out var p) && p.TryGetProperty("booleanValue", out var bv) && bv.GetBoolean();

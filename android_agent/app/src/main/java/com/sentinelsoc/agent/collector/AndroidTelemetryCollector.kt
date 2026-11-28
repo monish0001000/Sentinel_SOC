@@ -1,22 +1,35 @@
 package com.sentinelsoc.agent.collector
 
+import android.Manifest
 import android.app.ActivityManager
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraManager
+import android.location.Location
+import android.location.LocationManager
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.TrafficStats
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.StatFs
 import android.os.SystemClock
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import com.sentinelsoc.agent.model.NetworkConnectionSummary
 import com.sentinelsoc.agent.model.SecurityAlert
 import com.sentinelsoc.agent.model.SystemTelemetrySnapshot
 import java.io.File
 import java.net.InetAddress
 import java.time.Instant
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
@@ -30,9 +43,42 @@ class AndroidTelemetryCollector(private val context: Context) {
     private var prevNetSampleMs: Long = 0L
 
     private val dnsCache = ConcurrentHashMap<String, String>()
+    private val activeCameras = ConcurrentHashMap.newKeySet<String>()
+    private var sensorThread: HandlerThread? = null
+    private var cameraCallback: CameraManager.AvailabilityCallback? = null
+
     private val agentVersion: String = runCatching {
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.3"
-    }.getOrDefault("1.0.3")
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.1.0"
+    }.getOrDefault("1.1.0")
+
+    fun startSensorMonitors() {
+        if (cameraCallback != null) return
+        val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
+        val thread = HandlerThread("SentinelCameraWatch").apply { start() }
+        sensorThread = thread
+        val handler = Handler(thread.looper)
+
+        val cb = object : CameraManager.AvailabilityCallback() {
+            override fun onCameraAvailable(cameraId: String) {
+                activeCameras.remove(cameraId)
+            }
+
+            override fun onCameraUnavailable(cameraId: String) {
+                activeCameras.add(cameraId)
+            }
+        }
+        cameraCallback = cb
+        runCatching { cm.registerAvailabilityCallback(cb, handler) }
+    }
+
+    fun stopSensorMonitors() {
+        val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+        cameraCallback?.let { cb -> runCatching { cm?.unregisterAvailabilityCallback(cb) } }
+        cameraCallback = null
+        activeCameras.clear()
+        sensorThread?.quitSafely()
+        sensorThread = null
+    }
 
     fun collect(endpointId: String, includeConnections: Boolean = true): SystemTelemetrySnapshot {
         val now = Instant.now()
@@ -42,6 +88,10 @@ class AndroidTelemetryCollector(private val context: Context) {
         val cpuPct = readRealCpuPercent()
         val (txRate, rxRate) = readNetworkRates()
         val vpnActive = isVpnActive()
+        val (batPct, isCharging, powerSrc) = readBatteryStatus()
+        val camInUse = activeCameras.isNotEmpty()
+        val micInUse = isMicrophoneActive()
+        val locationText = readLocationState()
         val connections = if (includeConnections) collectTcpConnections() else emptyList()
 
         val manufacturer = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
@@ -67,6 +117,16 @@ class AndroidTelemetryCollector(private val context: Context) {
             diskTotalGb = diskTotalGb,
             processCount = countVisibleProcesses(),
             firewallEnabled = vpnActive,
+            batteryPercent = batPct,
+            isCharging = isCharging,
+            powerSource = powerSrc,
+            cameraInUse = camInUse,
+            cameraApp = if (camInUse) "Camera#${activeCameras.first()}" else "",
+            microphoneInUse = micInUse,
+            microphoneApp = if (micInUse) "Active Audio Capture" else "",
+            locationStatus = locationText,
+            firewallProfilesSummary = if (vpnActive) "VPN Tunnel Active (Non-Root Sandbox)" else "Android Sandbox (No Root)",
+            hostIsolated = false,
             activeConnections = connections,
             networkTxBytesPerSec = txRate,
             networkRxBytesPerSec = rxRate
@@ -124,7 +184,57 @@ class AndroidTelemetryCollector(private val context: Context) {
             Settings.Global.getInt(context.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
         }.getOrDefault(false)
         val vpn = isVpnActive()
-        return "Android ${Build.VERSION.RELEASE} posture: LockScreenSecure=$secureLock, AdbDebugging=$adbEnabled, VpnTransport=$vpn"
+        val (bat, _, _) = readBatteryStatus()
+        return "Android ${Build.VERSION.RELEASE} posture: LockSecure=$secureLock, ADB=$adbEnabled, VPN=$vpn, Battery=${bat ?: "?"}%"
+    }
+
+    private fun readBatteryStatus(): Triple<Int?, Boolean?, String> {
+        val intent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull() ?: return Triple(null, null, "Unknown")
+
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val pct = if (level >= 0 && scale > 0) ((level * 100.0) / scale).roundToInt().coerceIn(0, 100) else null
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        val label = when {
+            pct == null -> "Unknown"
+            charging -> "Charging ($pct%)"
+            else -> "On Battery ($pct%)"
+        }
+        return Triple(pct, charging, label)
+    }
+
+    private fun isMicrophoneActive(): Boolean {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return runCatching { am.activeRecordingConfigurations.isNotEmpty() }.getOrDefault(false)
+    }
+
+    @Suppress("MissingPermission")
+    private fun readLocationState(): String {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return "Unavailable"
+        val enabled = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) lm.isLocationEnabled
+            else lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        }.getOrDefault(false)
+
+        if (!enabled) return "Disabled on Device"
+
+        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return "GPS Enabled (App Permission Off)"
+
+        val best: Location? = listOfNotNull(
+            runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull(),
+            runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
+        ).maxByOrNull { it.time }
+
+        return if (best != null) {
+            String.format(Locale.US, "%.4f, %.4f (±%.0fm)", best.latitude, best.longitude, best.accuracy)
+        } else {
+            "Enabled (Awaiting Fix)"
+        }
     }
 
     private fun readMemoryInfo(): Triple<Double, Long, Long> {
@@ -152,7 +262,6 @@ class AndroidTelemetryCollector(private val context: Context) {
     }
 
     private fun readRealCpuPercent(): Double {
-        // Primary: /proc/stat delta (accessible on older Android/some OEM kernels)
         val procStat = runCatching { File("/proc/stat").readLines().firstOrNull { it.startsWith("cpu ") } }.getOrNull()
         if (procStat != null) {
             val cols = procStat.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
@@ -172,7 +281,6 @@ class AndroidTelemetryCollector(private val context: Context) {
             }
         }
 
-        // Fallback on Android 8+ where SELinux restricts /proc/stat: current CPU freq ratio across online cores
         val cpuDir = File("/sys/devices/system/cpu")
         val ratios = mutableListOf<Double>()
         cpuDir.listFiles { _, name -> name.matches(Regex("cpu\\d+")) }?.forEach { core ->

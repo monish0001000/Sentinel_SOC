@@ -11,8 +11,15 @@ data class AgentUiSnapshot(
     val running: Boolean = false,
     val enrolled: Boolean = false,
     val endpointId: String = "",
-    val statusText: String = "Idle (Not Enrolled)",
+    val statusText: String = "Ready to enroll",
     val pendingQueueCount: Int = 0,
+    val cpuLabel: String = "—",
+    val ramLabel: String = "—",
+    val storageLabel: String = "—",
+    val batteryLabel: String = "—",
+    val cameraMicLabel: String = "Idle / Off",
+    val locationLabel: String = "Checking...",
+    val socketsLabel: String = "0",
     val logs: List<String> = emptyList()
 )
 
@@ -27,14 +34,28 @@ object AgentRuntimeState {
         enrolled: Boolean = _state.value.enrolled,
         endpointId: String = _state.value.endpointId,
         statusText: String = _state.value.statusText,
-        pendingQueueCount: Int = _state.value.pendingQueueCount
+        pendingQueueCount: Int = _state.value.pendingQueueCount,
+        cpuLabel: String = _state.value.cpuLabel,
+        ramLabel: String = _state.value.ramLabel,
+        storageLabel: String = _state.value.storageLabel,
+        batteryLabel: String = _state.value.batteryLabel,
+        cameraMicLabel: String = _state.value.cameraMicLabel,
+        locationLabel: String = _state.value.locationLabel,
+        socketsLabel: String = _state.value.socketsLabel
     ) {
         _state.value = _state.value.copy(
             running = running,
             enrolled = enrolled,
             endpointId = endpointId,
             statusText = statusText,
-            pendingQueueCount = pendingQueueCount
+            pendingQueueCount = pendingQueueCount,
+            cpuLabel = cpuLabel,
+            ramLabel = ramLabel,
+            storageLabel = storageLabel,
+            batteryLabel = batteryLabel,
+            cameraMicLabel = cameraMicLabel,
+            locationLabel = locationLabel,
+            socketsLabel = socketsLabel
         )
     }
 

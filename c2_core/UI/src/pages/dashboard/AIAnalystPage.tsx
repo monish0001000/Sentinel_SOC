@@ -1,18 +1,21 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Brain, Send, Sparkles, AlertTriangle, Shield, Lightbulb } from "lucide-react";
+import { Brain, Send, Sparkles, AlertTriangle, Shield, Lightbulb, Settings, Cpu } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/context/AuthContext";
+import { useSelectedEndpoint } from "@/context/EndpointContext";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import {
   EndpointAlertRecord,
-  EndpointRecord,
   FirewallPolicyAck,
+  OwnerAiSettingsRecord,
   subscribeEndpointAlerts,
-  subscribeEndpoints,
+  subscribeOwnerAiSettings,
   subscribePolicyAcks,
 } from "@/lib/sentinelFirebaseRepo";
+import { EndpointSelectorBar } from "@/components/dashboard/EndpointSelectorBar";
 import { cn } from "@/lib/utils";
 
 interface Message {
@@ -25,23 +28,27 @@ interface Message {
 const quickActions = [
   { id: "endpoints", label: "Endpoint summary", icon: Lightbulb },
   { id: "connections", label: "Active network connections", icon: Sparkles },
-  { id: "alerts", label: "Security alerts", icon: AlertTriangle },
-  { id: "firewall", label: "Firewall & policy status", icon: Shield },
+  { id: "sensors", label: "Camera, mic & battery sensors", icon: Cpu },
+  { id: "alerts", label: "Security alerts & firewall", icon: AlertTriangle },
 ];
+
+const GREETING_REGEX = /^(hi+|hello+|hey+|good\s*(morning|afternoon|evening)|yo|hii+|hola|vanakkam|namaste|how\s+are\s+you|what'?s\s+up|thanks|thank\s+you|ok|okay|help|\?)[\s!.,?]*$/i;
 
 const AIAnalystPage = () => {
   const { user } = useAuth();
+  const { endpoints, selectedEndpoint } = useSelectedEndpoint();
 
-  const [endpoints, setEndpoints] = useState<EndpointRecord[]>([]);
-  const [alertsByEp, setAlertsByEp] = useState<Record<string, EndpointAlertRecord[]>>({});
-  const [acksByEp, setAcksByEp] = useState<Record<string, FirewallPolicyAck[]>>({});
+  const [alerts, setAlerts] = useState<EndpointAlertRecord[]>([]);
+  const [acks, setAcks] = useState<FirewallPolicyAck[]>([]);
+  const [aiConfig, setAiConfig] = useState<OwnerAiSettingsRecord | null>(null);
+  const [isSending, setIsSending] = useState(false);
 
   const [messages, setMessages] = useState<Message[]>([
     {
       id: "welcome",
       role: "assistant",
       content:
-        "Sentinel Telemetry Analyst is active and grounded strictly in live Firestore endpoint state, TCP connections, alerts, and policy acknowledgements. Select a quick check below or ask about any enrolled device, process, IP, or alert.",
+        "Hello! I'm Sentinel SOC Analyst, scoped to your live Firestore endpoints, hardware sensors, TCP sockets, and security alerts. Say hi, ask a general security question, or tap any quick check below.",
       timestamp: new Date().toLocaleTimeString(),
     },
   ]);
@@ -49,140 +56,241 @@ const AIAnalystPage = () => {
 
   useEffect(() => {
     if (!isFirebaseConfigured || !user?.uid) {
-      setEndpoints([]);
+      setAiConfig(null);
       return;
     }
-    return subscribeEndpoints(user.uid, setEndpoints);
+    return subscribeOwnerAiSettings(user.uid, setAiConfig);
   }, [user?.uid]);
 
   useEffect(() => {
-    if (!isFirebaseConfigured || !user?.uid || endpoints.length === 0) {
-      setAlertsByEp({});
-      setAcksByEp({});
+    if (!isFirebaseConfigured || !user?.uid || !selectedEndpoint) {
+      setAlerts([]);
+      setAcks([]);
       return;
     }
-    const unsubs = endpoints.flatMap((ep) => [
-      subscribeEndpointAlerts(user.uid, ep.endpointId, (list) => {
-        setAlertsByEp((prev) => ({ ...prev, [ep.endpointId]: list }));
-      }),
-      subscribePolicyAcks(user.uid, ep.endpointId, (list) => {
-        setAcksByEp((prev) => ({ ...prev, [ep.endpointId]: list }));
-      }),
-    ]);
-    return () => unsubs.forEach((u) => u());
-  }, [user?.uid, endpoints]);
+    const u1 = subscribeEndpointAlerts(user.uid, selectedEndpoint.endpointId, setAlerts);
+    const u2 = subscribePolicyAcks(user.uid, selectedEndpoint.endpointId, setAcks);
+    return () => {
+      u1();
+      u2();
+    };
+  }, [user?.uid, selectedEndpoint]);
 
-  const allAlerts = Object.values(alertsByEp).flat();
-  const allAcks = Object.values(acksByEp).flat();
+  const buildGroundedContext = () => ({
+    selectedEndpoint: selectedEndpoint
+      ? {
+          hostname: selectedEndpoint.hostname,
+          status: selectedEndpoint.computedStatus,
+          osVersion: selectedEndpoint.osVersion,
+          agentVersion: selectedEndpoint.agentVersion,
+          firewallEnabled: selectedEndpoint.firewallEnabled,
+          sensors: selectedEndpoint.deviceSensors || null,
+          metrics: selectedEndpoint.latestMetrics || null,
+          activeConnections: (selectedEndpoint.activeConnections || []).slice(0, 20),
+        }
+      : null,
+    fleetSummary: endpoints.map((e) => ({
+      hostname: e.hostname,
+      status: e.computedStatus,
+      osVersion: e.osVersion,
+      sockets: (e.activeConnections || []).length,
+    })),
+    alertsForSelected: alerts.slice(0, 15).map((a) => ({
+      ruleId: a.ruleId,
+      severity: a.severity,
+      reason: a.reason,
+      status: a.status,
+      eventTime: a.eventTime.toISOString(),
+    })),
+    recentPolicyAcksForSelected: acks.slice(0, 10).map((a) => ({
+      policyId: a.policyId,
+      state: a.state,
+      message: a.message,
+    })),
+  });
 
-  const buildGroundedReply = (question: string): string => {
-    const q = question.toLowerCase().trim();
+  const buildConversationalOfflineReply = (question: string): string => {
+    const q = question.trim().toLowerCase();
+    const onlineCount = endpoints.filter((e) => e.computedStatus === "online").length;
 
-    const matchedEndpoint = endpoints.find(
-      (e) =>
-        q.includes(e.hostname.toLowerCase()) ||
-        q.includes(e.endpointId.toLowerCase())
-    );
+    if (GREETING_REGEX.test(q)) {
+      if (q.startsWith("thank")) {
+        return "You're welcome! Let me know whenever you want to inspect an endpoint, check sensors, or review active traffic.";
+      }
+      if (q === "help" || q === "?") {
+        return [
+          "Here is what I can inspect for you right now:",
+          "• Endpoint summary (CPU, RAM, disk, online status)",
+          "• Active network connections (apps, PIDs, destination IPs/domains)",
+          "• Live sensors (battery, camera in-use, mic in-use, location)",
+          "• Security alerts & firewall acknowledgements",
+          "\nTo enable full generative AI conversations with Groq/OpenAI, add your API key privately under Settings.",
+        ].join("\n");
+      }
+      return `Hello! I'm online and tracking ${onlineCount}/${endpoints.length} active endpoint(s)${selectedEndpoint ? ` (currently focused on ${selectedEndpoint.hostname})` : ""}. How can I help you investigate today?`;
+    }
 
-    if (matchedEndpoint && !q.includes("all") && !q.includes("summary")) {
-      const m = matchedEndpoint.latestMetrics;
-      const conns = matchedEndpoint.activeConnections || [];
-      const epAlerts = alertsByEp[matchedEndpoint.endpointId] || [];
+    if (!selectedEndpoint) {
+      return "No endpoints are enrolled yet. Open Connect Endpoint to download and enroll Windows or Android devices.";
+    }
+
+    if (q.includes("sensor") || q.includes("camera") || q.includes("mic") || q.includes("battery") || q.includes("location")) {
+      const s = selectedEndpoint.deviceSensors;
+      if (!s) {
+        return `${selectedEndpoint.hostname} has not reported hardware sensor fields yet (requires Windows/Android agent v1.1.0+).`;
+      }
       return [
-        `Endpoint: ${matchedEndpoint.hostname} (${matchedEndpoint.computedStatus.toUpperCase()})`,
-        `OS: ${matchedEndpoint.osVersion} | Agent: v${matchedEndpoint.agentVersion}`,
-        `Metrics: CPU ${m?.cpuPercent?.toFixed(1) ?? "—"}%, RAM ${m?.memoryPercent?.toFixed(1) ?? "—"}%, Disk ${m?.diskPercent?.toFixed(1) ?? "—"}%`,
-        `Firewall: ${matchedEndpoint.firewallEnabled ? "ENABLED" : "DISABLED/UNSUPPORTED"} | Active Sockets: ${conns.length} | Alerts: ${epAlerts.length}`,
-        conns.length > 0
-          ? `Top connections:\n${conns
-              .slice(0, 6)
-              .map(
-                (c) =>
-                  `  - ${c.processName || "proc"} (${c.protocol}) -> ${c.remoteHost || c.remoteAddress}:${c.remotePort} [${c.state}]`
-              )
-              .join("\n")}`
-          : "No active socket connections reported on last heartbeat.",
+        `Hardware Sensors for ${selectedEndpoint.hostname}:`,
+        `• Battery: ${s.batteryPercent != null ? `${s.batteryPercent}% (${s.isCharging ? "Charging" : "On Battery"})` : s.powerSource || "Unknown"}`,
+        `• Camera: ${s.cameraInUse ? `IN USE by ${s.cameraApp || "active process"}` : "Idle / Off"}`,
+        `• Microphone: ${s.microphoneInUse ? `IN USE by ${s.microphoneApp || "active process"}` : "Idle / Off"}`,
+        `• Location: ${s.locationStatus || "Unknown"}`,
       ].join("\n");
     }
 
     if (q.includes("connection") || q.includes("network") || q.includes("traffic") || q.includes("socket") || q.includes("domain") || q.includes("ip")) {
-      const conns = endpoints.flatMap((e) =>
-        (e.activeConnections || []).map(
-          (c) =>
-            `${e.hostname} | ${c.processName || "proc"}${c.processId ? ` (${c.processId})` : ""} -> ${c.remoteHost || c.remoteAddress}:${c.remotePort} (${c.state})`
-        )
-      );
+      const conns = selectedEndpoint.activeConnections || [];
       if (conns.length === 0) {
-        return "No active TCP connections reported yet by enrolled endpoints. Ensure Windows endpoints run SentinelAgentSetup v1.0.2+ or Android agents have readable socket telemetry.";
+        return `No active TCP connections were reported in the latest heartbeat for ${selectedEndpoint.hostname}.`;
       }
-      const filtered = conns.filter((line) => {
-        const tokens = q.split(/\s+/).filter((t) => t.length > 2 && !["analyze", "active", "network", "connections", "traffic", "show"].includes(t));
-        return tokens.length === 0 || tokens.some((t) => line.toLowerCase().includes(t));
-      });
-      const shown = filtered.length > 0 ? filtered : conns;
-      return `Observed connections (${shown.length} of ${conns.length}):\n\n${shown.slice(0, 15).join("\n")}`;
-    }
-
-    if (q.includes("alert") || q.includes("threat")) {
-      if (allAlerts.length === 0) {
-        return "No security alerts are currently recorded in Firestore for your enrolled endpoints.";
-      }
-      const lines = allAlerts
-        .slice(0, 10)
-        .map((a) => `[${a.severity.toUpperCase()}] ${a.ruleId} (${a.status}): ${a.reason}`);
-      return `Recorded Firestore alerts (${allAlerts.length}):\n\n${lines.join("\n")}`;
-    }
-
-    if (q.includes("firewall") || q.includes("policy") || q.includes("ack")) {
-      if (endpoints.length === 0) return "No endpoints enrolled to report firewall or policy state.";
-      const fwLines = endpoints.map(
-        (e) =>
-          `- ${e.hostname}: Firewall ${e.firewallEnabled ? "ENABLED" : "DISABLED/UNSUPPORTED"} (${e.computedStatus.toUpperCase()})`
+      const lines = conns.slice(0, 15).map(
+        (c) => `• ${c.processName || "proc"}${c.processId ? ` (${c.processId})` : ""} → ${c.remoteHost || c.remoteAddress}:${c.remotePort} [${c.state}]`
       );
-      const ackLines =
-        allAcks.length > 0
-          ? `\n\nRecent Policy Acknowledgements (${allAcks.length}):\n` +
-            allAcks
-              .slice(0, 6)
-              .map((a) => `- ${a.endpointId.slice(0, 10)} | ${a.policyId}: [${a.state.toUpperCase()}] ${a.message}`)
-              .join("\n")
-          : "\n\nNo policy acknowledgements recorded yet.";
-      return fwLines.join("\n") + ackLines;
+      return `Active TCP connections on ${selectedEndpoint.hostname} (${conns.length} total):\n\n${lines.join("\n")}`;
     }
 
-    if (endpoints.length === 0) {
-      return "No endpoints are enrolled yet. Open Connect Endpoint to download and enroll Windows or Android endpoints.";
+    if (q.includes("alert") || q.includes("threat") || q.includes("firewall") || q.includes("policy")) {
+      const alertPart =
+        alerts.length === 0
+          ? `Alerts on ${selectedEndpoint.hostname}: None recorded.`
+          : `Alerts (${alerts.length}):\n` +
+            alerts.slice(0, 8).map((a) => `• [${a.severity.toUpperCase()}] ${a.ruleId}: ${a.reason}`).join("\n");
+      const ackPart =
+        acks.length === 0
+          ? "Policy ACKs: None recorded yet."
+          : `Recent Firewall/Control ACKs:\n` +
+            acks.slice(0, 5).map((a) => `• ${a.policyId}: [${a.state.toUpperCase()}] ${a.message}`).join("\n");
+      return `Firewall: ${selectedEndpoint.firewallEnabled ? "ENABLED" : "OFF/SANDBOXED"}\n${alertPart}\n\n${ackPart}`;
     }
 
-    return [
-      `Enrolled Endpoints (${endpoints.length}):`,
-      ...endpoints.map(
-        (e) =>
-          `- ${e.hostname} (${e.computedStatus.toUpperCase()}, ${e.osVersion}): CPU ${e.latestMetrics?.cpuPercent?.toFixed(1) ?? "—"}%, RAM ${e.latestMetrics?.memoryPercent?.toFixed(1) ?? "—"}%, Disk ${e.latestMetrics?.diskPercent?.toFixed(1) ?? "—"}%, ${(e.activeConnections || []).length} sockets`
-      ),
-      `Open/Recorded Alerts: ${allAlerts.length} | Recent Policy ACKs: ${allAcks.length}`,
-    ].join("\n");
+    if (q.includes("summary") || q.includes("endpoint") || q.includes("health") || q.includes("status") || q.includes(selectedEndpoint.hostname.toLowerCase())) {
+      const m = selectedEndpoint.latestMetrics;
+      return [
+        `Selected Endpoint: ${selectedEndpoint.hostname} (${selectedEndpoint.computedStatus.toUpperCase()})`,
+        `OS: ${selectedEndpoint.osVersion} | Agent: v${selectedEndpoint.agentVersion}`,
+        `CPU: ${m?.cpuPercent?.toFixed(1) ?? "—"}% | RAM: ${m?.memoryPercent?.toFixed(1) ?? "—"}% | Disk: ${m?.diskPercent?.toFixed(1) ?? "—"}%`,
+        `TCP Sockets: ${(selectedEndpoint.activeConnections || []).length} | Alerts: ${alerts.length}`,
+      ].join("\n");
+    }
+
+    return `I'm currently in Local Telemetry mode focused on ${selectedEndpoint.hostname} (${selectedEndpoint.computedStatus.toUpperCase()}). Ask specifically about endpoint summary, TCP connections, camera/mic/battery sensors, or alerts — or configure a Groq API key in Settings for general LLM Q&A.`;
   };
 
-  const handleSend = (text: string) => {
+  const handleSend = async (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed) return;
-    const nowLabel = new Date().toLocaleTimeString();
+    if (!trimmed || isSending) return;
+    const nowStr = new Date().toLocaleTimeString();
+
     const userMsg: Message = {
       id: `${Date.now()}-u`,
       role: "user",
       content: trimmed,
-      timestamp: nowLabel,
+      timestamp: nowStr,
     };
-    const replyMsg: Message = {
-      id: `${Date.now()}-a`,
-      role: "assistant",
-      content: buildGroundedReply(trimmed),
-      timestamp: nowLabel,
-    };
-    setMessages((prev) => [...prev, userMsg, replyMsg]);
+    setMessages((prev) => [...prev, userMsg]);
     setInput("");
+
+    if (!aiConfig?.apiKey?.trim()) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-local`,
+          role: "assistant",
+          content: buildConversationalOfflineReply(trimmed),
+          timestamp: new Date().toLocaleTimeString(),
+        },
+      ]);
+      return;
+    }
+
+    setIsSending(true);
+    try {
+      const endpointUrl =
+        aiConfig.provider === "groq"
+          ? "https://api.groq.com/openai/v1/chat/completions"
+          : aiConfig.provider === "openai"
+            ? "https://api.openai.com/v1/chat/completions"
+            : aiConfig.customBaseUrl || "";
+      const model =
+        aiConfig.model ||
+        (aiConfig.provider === "groq" ? "llama-3.3-70b-versatile" : "gpt-4o-mini");
+
+      const historyTurns = messages.slice(-6).map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
+
+      const res = await fetch(endpointUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${aiConfig.apiKey.trim()}`,
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.3,
+          messages: [
+            {
+              role: "system",
+              content:
+                "You are Sentinel SOC Analyst, a concise, helpful cybersecurity assistant. For casual greetings (like hi/hello), respond politely and briefly without dumping raw JSON. Whenever the user asks about their machines, telemetry, traffic, sensors, firewall, or alerts, answer strictly using the LIVE TELEMETRY CONTEXT below and never fabricate IPs, events, or metrics.",
+            },
+            {
+              role: "system",
+              content: `LIVE TELEMETRY CONTEXT:\n${JSON.stringify(buildGroundedContext())}`,
+            },
+            ...historyTurns,
+            { role: "user", content: trimmed },
+          ],
+        }),
+      });
+
+      if (!res.ok) {
+        const errBody = await res.text();
+        throw new Error(`HTTP ${res.status}: ${errBody.slice(0, 180)}`);
+      }
+
+      const data = (await res.json()) as {
+        choices?: { message?: { content?: string } }[];
+      };
+      const content = data.choices?.[0]?.message?.content || "Empty response from LLM.";
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-llm`,
+          role: "assistant",
+          content,
+          timestamp: new Date().toLocaleTimeString(),
+        },
+      ]);
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : "Request failed";
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-fallback`,
+          role: "assistant",
+          content: `Configured ${aiConfig.provider.toUpperCase()} API failed (${errMsg}). Check or test your key in Settings.\n\nFallback response:\n${buildConversationalOfflineReply(trimmed)}`,
+          timestamp: new Date().toLocaleTimeString(),
+        },
+      ]);
+    } finally {
+      setIsSending(false);
+    }
   };
+
+  const hasSavedLlm = Boolean(aiConfig?.apiKey?.trim());
 
   return (
     <div className="flex flex-col h-[calc(100vh-10rem)] gap-4">
@@ -190,13 +298,25 @@ const AIAnalystPage = () => {
         <div>
           <h1 className="text-2xl font-bold text-foreground flex items-center gap-3">
             <Brain className="w-7 h-7 text-primary" />
-            SOC Telemetry Analyst
+            SOC Telemetry &amp; AI Analyst
           </h1>
           <p className="text-muted-foreground text-sm">
-            Grounded strictly in live Firestore telemetry ({endpoints.length} endpoint(s), {allAlerts.length} alert(s), {allAcks.length} policy ack(s))
+            Scoped to {selectedEndpoint ? selectedEndpoint.hostname : `${endpoints.length} endpoint(s)`} ·{" "}
+            {hasSavedLlm
+              ? `${aiConfig?.provider.toUpperCase()} (${aiConfig?.model}) active`
+              : "Conversational Local Telemetry Mode"}
           </p>
         </div>
+
+        <Button asChild size="sm" variant="outline">
+          <Link to="/dashboard/settings" className="gap-1.5 text-xs">
+            <Settings className="w-3.5 h-3.5" />
+            {hasSavedLlm ? "AI Key Configured" : "Configure Groq / LLM Key"}
+          </Link>
+        </Button>
       </div>
+
+      <EndpointSelectorBar contextLabel="AI Analyst" />
 
       <div className="flex-1 cyber-border bg-card/80 backdrop-blur-sm rounded-xl overflow-hidden flex flex-col">
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
@@ -221,10 +341,10 @@ const AIAnalystPage = () => {
                   "max-w-[75%] rounded-lg p-4",
                   message.role === "user"
                     ? "bg-primary text-primary-foreground"
-                    : "bg-muted/60 text-foreground font-mono text-sm"
+                    : "bg-muted/60 text-foreground text-sm"
                 )}
               >
-                <p className="whitespace-pre-wrap">{message.content}</p>
+                <p className="whitespace-pre-wrap leading-relaxed">{message.content}</p>
                 <span className="text-xs opacity-60 mt-2 block">{message.timestamp}</span>
               </div>
             </motion.div>
@@ -245,6 +365,15 @@ const AIAnalystPage = () => {
                 {action.label}
               </Button>
             ))}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => handleSend("Analyze Firewall & policy status")}
+              className="gap-2 text-xs"
+            >
+              <Shield className="w-3 h-3" />
+              Firewall &amp; ACKs
+            </Button>
           </div>
         </div>
 
@@ -252,19 +381,19 @@ const AIAnalystPage = () => {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              handleSend(input);
+              void handleSend(input);
             }}
             className="flex gap-3"
           >
             <Input
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask about enrolled endpoints, active connections, alerts, or policy status..."
+              placeholder="Say hello or ask about this endpoint's connections, sensors, alerts, or firewall..."
               className="flex-1 bg-background/60"
             />
-            <Button type="submit" className="gap-2">
+            <Button type="submit" disabled={isSending} className="gap-2">
               <Send className="w-4 h-4" />
-              Analyze
+              {isSending ? "Analyzing..." : "Send"}
             </Button>
           </form>
         </div>
