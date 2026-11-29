@@ -29,27 +29,27 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
 const WINDOWS_RELEASE = {
-  version: "1.1.0",
+  version: "1.2.0",
   compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8)",
   fileName: "SentinelAgentSetup.exe",
-  fileSize: "105.0 MB (110,110,492 bytes)",
-  sha256: "e3ee6b7c31dde603994c3fa937e1d8eba0bbe1a69364d4fbfa0be5df58da66d0",
+  fileSize: "117.1 MB (122,766,927 bytes)",
+  sha256: "a23e28b25bbb69f9fa597d73e0a4656572cac2751f46e43cf4ecf0b136c01e02",
   downloadUrl:
     import.meta.env.VITE_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.1.0/SentinelAgentSetup.exe",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.1.0",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.2.0/SentinelAgentSetup.exe",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.2.0",
 };
 
 const ANDROID_RELEASE = {
-  version: "1.1.0",
-  compatibility: "Android 8.0+ (Light UI, Battery/Cam/Mic/GPS Sensors + Lock)",
+  version: "1.2.0",
+  compatibility: "Android 8.0+ (Light UI, Sensors, Lock + 3-Photo Unlock Alerts)",
   fileName: "SentinelAgent.apk",
-  fileSize: "4.5 MB (4,683,338 bytes)",
-  sha256: "84ec19a567a2ba11b4a913749267475fa82b1dd80a0f5929f993bd0ac7da8792",
+  fileSize: "4.5 MB (4,692,662 bytes)",
+  sha256: "b841de383258ae6278ad4524f28ae142c727fbcebfbb8b022722bbc54f9f7630",
   downloadUrl:
     import.meta.env.VITE_ANDROID_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.1.0/SentinelAgent.apk",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.1.0",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.2.0/SentinelAgent.apk",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.2.0",
 };
 
 const ConnectEndpointPage = () => {
