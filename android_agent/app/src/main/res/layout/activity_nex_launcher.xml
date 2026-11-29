@@ -3,17 +3,18 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#F4F7FC"
+    android:background="#0B1120"
     android:orientation="vertical"
     android:padding="16dp">
 
+    <!-- Top Protected Clock & Sentinel Status Pill -->
     <com.google.android.material.card.MaterialCardView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        app:cardBackgroundColor="#FFFFFF"
-        app:cardCornerRadius="16dp"
-        app:cardElevation="1dp"
-        app:strokeColor="#CBD5E1"
+        app:cardBackgroundColor="#111827"
+        app:cardCornerRadius="20dp"
+        app:cardElevation="2dp"
+        app:strokeColor="#1E293B"
         app:strokeWidth="1dp">
 
         <LinearLayout
@@ -35,12 +36,22 @@
                     android:orientation="vertical">
 
                     <TextView
+                        android:id="@+id/nexClockText"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="12:00"
+                        android:textColor="#F8FAFC"
+                        android:textSize="28sp"
+                        android:textStyle="bold" />
+
+                    <TextView
                         android:id="@+id/nexLauncherTitle"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="SENTINEL NEX — PROTECTED MODE"
-                        android:textColor="#0F172A"
-                        android:textSize="16sp"
+                        android:layout_marginTop="2dp"
+                        android:text="SENTINEL NEX · PROTECTED"
+                        android:textColor="#38BDF8"
+                        android:textSize="12sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -49,8 +60,8 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
                         android:text="Policy active"
-                        android:textColor="#475569"
-                        android:textSize="12sp" />
+                        android:textColor="#94A3B8"
+                        android:textSize="11sp" />
                 </LinearLayout>
 
                 <com.google.android.material.button.MaterialButton
@@ -58,8 +69,10 @@
                     style="@style/Widget.Material3.Button.OutlinedButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Recovery"
-                    android:textSize="12sp" />
+                    android:text="Exit / Recovery"
+                    android:textColor="#E2E8F0"
+                    android:textSize="11sp"
+                    app:strokeColor="#334155" />
             </LinearLayout>
 
             <TextView
@@ -67,25 +80,59 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:background="#EFF6FF"
+                android:background="#172554"
                 android:padding="10dp"
-                android:text="This device is managed by Sentinel NEX. Only approved applications are allowed."
-                android:textColor="#1E40AF"
-                android:textSize="12sp"
+                android:text="Protected Mode Active — Approved applications only."
+                android:textColor="#BFDBFE"
+                android:textSize="11sp"
                 android:textStyle="bold" />
+
+            <EditText
+                android:id="@+id/nexSearchInput"
+                android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:layout_marginTop="10dp"
+                android:background="#1E293B"
+                android:hint="Search approved apps..."
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:singleLine="true"
+                android:textColor="#F1F5F9"
+                android:textColorHint="#64748B"
+                android:textSize="13sp" />
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
+    <!-- Native 4-Column Android App Grid -->
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="14dp"
         android:layout_weight="1">
 
-        <LinearLayout
-            android:id="@+id/nexAppsContainer"
+        <GridLayout
+            android:id="@+id/nexAppsGrid"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical" />
+            android:alignmentMode="alignMargins"
+            android:columnCount="4"
+            android:useDefaultMargins="true" />
     </ScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingTop="6dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnNexSetDefaultHome"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Default Home App Settings"
+            android:textColor="#94A3B8"
+            android:textSize="11sp" />
+    </LinearLayout>
 </LinearLayout>

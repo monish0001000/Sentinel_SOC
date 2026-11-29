@@ -2,8 +2,8 @@ import { useState, useEffect } from "react";
 import { User, Clock, Activity, Menu, ShieldCheck } from "lucide-react";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { useAuth } from "@/context/AuthContext";
+import { useSelectedEndpoint } from "@/context/EndpointContext";
 import { isFirebaseConfigured } from "@/lib/firebase";
-import { EndpointRecord, subscribeEndpoints } from "@/lib/sentinelFirebaseRepo";
 import { ConnectionIndicator } from "./ConnectionIndicator";
 import { RiskScoreGauge } from "./RiskScoreGauge";
 import { Button } from "@/components/ui/button";
@@ -15,23 +15,15 @@ interface TopBarProps {
 export const TopBar = ({ onMenuClick }: TopBarProps) => {
   const { connectionStatus, isConfigured: wsConfigured, reconnect, stats } = useWebSocket();
   const { user, remainingIdleSeconds, isConfigured: authConfigured } = useAuth();
+  const { endpoints } = useSelectedEndpoint();
   const [currentTime, setCurrentTime] = useState(new Date());
-  const [endpoints, setEndpoints] = useState<EndpointRecord[]>([]);
 
   useEffect(() => {
     const interval = setInterval(() => {
       setCurrentTime(new Date());
-    }, 1000);
+    }, 5000);
     return () => clearInterval(interval);
   }, []);
-
-  useEffect(() => {
-    if (!isFirebaseConfigured || !user?.uid) {
-      setEndpoints([]);
-      return;
-    }
-    return subscribeEndpoints(user.uid, setEndpoints);
-  }, [user?.uid]);
 
   const operatorLabel = user?.email || user?.uid || "Operator";
   const isStreamConnected = connectionStatus === "connected";

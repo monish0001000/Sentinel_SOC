@@ -81,15 +81,69 @@ data class NexCapabilityReport(
 
 data class NexEndpointState(
     val mode: String = "normal",
+    val requestedMode: String = "",
     val activePolicyId: String = "",
     val activePolicyVersion: Int = 0,
     val lastDeploymentId: String = "",
     val enforcementStatus: String = "normal",
     val enforcementMethod: String = "",
     val complianceDetail: String = "",
+    val appCount: Int = 0,
+    val inventoryHash: String = "",
     val lastTransitionIso: String = "",
     val capabilities: NexCapabilityReport = NexCapabilityReport()
 )
+
+data class AgentReleaseManifest(
+    val platform: String = "android",
+    val version: String = "",
+    val buildNumber: Int = 0,
+    val fileName: String = "SentinelAgent.apk",
+    val sha256: String = "",
+    val downloadUrl: String = "",
+    val releaseNotes: String = ""
+)
+
+data class AgentUpdateStatus(
+    val availableVersion: String = "",
+    val availableUrl: String = "",
+    val availableSha256: String = "",
+    val updateState: String = "up_to_date",
+    val lastCheckedIso: String = "",
+    val errorMessage: String = ""
+)
+
+object ReleaseVersionComparer {
+    fun compareSemver(a: String, b: String): Int {
+        val cleanA = a.replace(Regex("[^0-9.]"), "").split(".").filter { it.isNotBlank() }.map { it.toIntOrNull() ?: 0 }
+        val cleanB = b.replace(Regex("[^0-9.]"), "").split(".").filter { it.isNotBlank() }.map { it.toIntOrNull() ?: 0 }
+        val len = maxOf(cleanA.size, cleanB.size, 3)
+        for (i in 0 until len) {
+            val va = cleanA.getOrElse(i) { 0 }
+            val vb = cleanB.getOrElse(i) { 0 }
+            if (va != vb) return if (va > vb) 1 else -1
+        }
+        return 0
+    }
+
+    fun evaluateRelease(installedVersion: String, manifest: AgentReleaseManifest?): AgentUpdateStatus {
+        val nowIso = Instant.now().toString()
+        if (manifest == null || manifest.version.isBlank()) {
+            return AgentUpdateStatus(availableVersion = installedVersion, updateState = "up_to_date", lastCheckedIso = nowIso)
+        }
+        return if (compareSemver(manifest.version, installedVersion) > 0) {
+            AgentUpdateStatus(
+                availableVersion = manifest.version,
+                availableUrl = manifest.downloadUrl,
+                availableSha256 = manifest.sha256,
+                updateState = "update_available",
+                lastCheckedIso = nowIso
+            )
+        } else {
+            AgentUpdateStatus(availableVersion = manifest.version, updateState = "up_to_date", lastCheckedIso = nowIso)
+        }
+    }
+}
 
 data class NexComplianceAck(
     val ackId: String,

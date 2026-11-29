@@ -19,6 +19,8 @@ const SettingsPage = lazy(() => import("./pages/dashboard/SettingsPage"));
 const FirewallPage = lazy(() => import("./pages/dashboard/FirewallPage"));
 const NodesPage = lazy(() => import("./pages/dashboard/NodesPage"));
 const EndpointManagerPage = lazy(() => import("./pages/dashboard/EndpointManagerPage"));
+const EndpointControlPage = lazy(() => import("./pages/dashboard/EndpointControlPage"));
+const ReleasesPage = lazy(() => import("./pages/dashboard/ReleasesPage"));
 const DetectionIntelligencePage = lazy(() => import("./pages/dashboard/DetectionIntelligencePage"));
 const IncidentsPage = lazy(() => import("./pages/dashboard/IncidentsPage"));
 const ConnectEndpointPage = lazy(() => import("./pages/dashboard/ConnectEndpointPage"));
@@ -73,6 +75,8 @@ const App = () => (
                   <Route path="forensics" element={<ForensicsPage />} />
                   <Route path="nodes" element={<NodesPage />} />
                   <Route path="endpoints/:endpointId" element={<EndpointManagerPage />} />
+                  <Route path="endpoints/:endpointId/control" element={<EndpointControlPage />} />
+                  <Route path="releases" element={<ReleasesPage />} />
                   <Route path="connect-endpoint" element={<ConnectEndpointPage />} />
                   <Route path="settings" element={<SettingsPage />} />
                   <Route path="nex" element={<NexOverviewPage />} />

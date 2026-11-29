@@ -6,6 +6,8 @@ import com.sentinelsoc.agent.model.FirewallPolicy
 import com.sentinelsoc.agent.model.PolicyAck
 import com.sentinelsoc.agent.model.SecurityAlert
 import com.sentinelsoc.agent.model.SystemTelemetrySnapshot
+import com.sentinelsoc.agent.nex.AgentReleaseManifest
+import com.sentinelsoc.agent.nex.AgentUpdateStatus
 import com.sentinelsoc.agent.nex.InstalledAndroidApp
 import com.sentinelsoc.agent.nex.NexComplianceAck
 import com.sentinelsoc.agent.nex.NexDeploymentRecord
@@ -345,10 +347,11 @@ class FirebaseRestClient(private val config: AgentConfig) {
         identity: AgentIdentity,
         idToken: String,
         installedApps: List<InstalledAndroidApp>?,
-        nexState: NexEndpointState
+        nexState: NexEndpointState,
+        updateStatus: AgentUpdateStatus? = null
     ) {
         val fieldsToUpdate = mutableListOf("nexState")
-        if (installedApps != null) fieldsToUpdate.add("installedApps")
+        if (updateStatus != null) fieldsToUpdate.add("updateStatus")
         val mask = fieldsToUpdate.joinToString("&") { "updateMask.fieldPaths=$it" }
         val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}?$mask"
 
@@ -367,44 +370,99 @@ class FirebaseRestClient(private val config: AgentConfig) {
 
         val nexFields = JSONObject()
             .put("mode", strVal(nexState.mode))
+            .put("requestedMode", strVal(nexState.requestedMode))
             .put("activePolicyId", strVal(nexState.activePolicyId))
             .put("activePolicyVersion", intVal(nexState.activePolicyVersion.toLong()))
             .put("lastDeploymentId", strVal(nexState.lastDeploymentId))
             .put("enforcementStatus", strVal(nexState.enforcementStatus))
             .put("enforcementMethod", strVal(nexState.enforcementMethod))
             .put("complianceDetail", strVal(nexState.complianceDetail))
+            .put("appCount", intVal(nexState.appCount.toLong()))
+            .put("inventoryHash", strVal(nexState.inventoryHash))
             .put("lastTransitionAt", tsVal(nexState.lastTransitionIso.ifBlank { Instant.now().toString() }))
             .put("capabilities", JSONObject().put("mapValue", JSONObject().put("fields", capFields)))
 
         val bodyFields = JSONObject()
             .put("nexState", JSONObject().put("mapValue", JSONObject().put("fields", nexFields)))
 
-        if (installedApps != null) {
-            val appArr = JSONArray()
-            installedApps.take(120).forEach { app ->
-                appArr.put(
+        if (updateStatus != null) {
+            bodyFields.put(
+                "updateStatus",
+                JSONObject().put(
+                    "mapValue",
                     JSONObject().put(
-                        "mapValue",
-                        JSONObject().put(
-                            "fields",
-                            JSONObject()
-                                .put("packageId", strVal(app.packageId))
-                                .put("name", strVal(app.name))
-                                .put("version", strVal(app.version))
-                                .put("publisher", strVal(app.publisher))
-                                .put("category", strVal(app.category))
-                                .put("executablePath", strVal(app.packageId))
-                                .put("installLocation", strVal("Android PackageManager"))
-                                .put("platform", strVal("android"))
-                                .put("isSystemApp", boolVal(app.isSystemApp))
-                        )
+                        "fields",
+                        JSONObject()
+                            .put("availableVersion", strVal(updateStatus.availableVersion))
+                            .put("updateState", strVal(updateStatus.updateState))
+                            .put("lastCheckedAt", tsVal(updateStatus.lastCheckedIso.ifBlank { Instant.now().toString() }))
+                            .put("errorMessage", strVal(updateStatus.errorMessage))
                     )
                 )
-            }
-            bodyFields.put("installedApps", JSONObject().put("arrayValue", JSONObject().put("values", appArr)))
+            )
         }
 
+        // Large app inventory lives in /inventory/apps subcollection via uploadInventory()
         sendJsonRequest("PATCH", url, idToken, JSONObject().put("fields", bodyFields))
+    }
+
+    fun uploadInventory(
+        identity: AgentIdentity,
+        idToken: String,
+        inventoryHash: String,
+        apps: List<InstalledAndroidApp>
+    ) {
+        val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}/inventory/apps"
+        val appArr = JSONArray()
+        apps.take(120).forEach { app ->
+            appArr.put(
+                JSONObject().put(
+                    "mapValue",
+                    JSONObject().put(
+                        "fields",
+                        JSONObject()
+                            .put("packageId", strVal(app.packageId))
+                            .put("name", strVal(app.name))
+                            .put("version", strVal(app.version))
+                            .put("publisher", strVal(app.publisher))
+                            .put("category", strVal(app.category))
+                            .put("executablePath", strVal(app.packageId))
+                            .put("installLocation", strVal("Android PackageManager"))
+                            .put("platform", strVal("android"))
+                            .put("isSystemApp", boolVal(app.isSystemApp))
+                            .put("launchable", boolVal(app.launchable))
+                            .put("iconBase64", strVal(app.iconBase64))
+                    )
+                )
+            )
+        }
+
+        val payload = JSONObject().put(
+            "fields",
+            JSONObject()
+                .put("endpointId", strVal(identity.endpointId))
+                .put("inventoryHash", strVal(inventoryHash))
+                .put("updatedAt", tsVal(Instant.now().toString()))
+                .put("apps", JSONObject().put("arrayValue", JSONObject().put("values", appArr)))
+        )
+        sendJsonRequest("PATCH", url, idToken, payload)
+    }
+
+    fun fetchReleaseManifest(platform: String, idToken: String): AgentReleaseManifest? {
+        val url = "$firestoreBaseUrl/releases/$platform"
+        val resp = runCatching { sendJsonRequest("GET", url, idToken, null) }.getOrNull() ?: return null
+        val f = resp.optJSONObject("fields") ?: return null
+        val ver = getStr(f, "version")
+        if (ver.isBlank()) return null
+        return AgentReleaseManifest(
+            platform = getStr(f, "platform").ifBlank { platform },
+            version = ver,
+            buildNumber = f.optJSONObject("buildNumber")?.optString("integerValue")?.toIntOrNull() ?: 0,
+            fileName = getStr(f, "fileName"),
+            sha256 = getStr(f, "sha256"),
+            downloadUrl = getStr(f, "downloadUrl"),
+            releaseNotes = getStr(f, "releaseNotes")
+        )
     }
 
     fun fetchNexDeployments(identity: AgentIdentity, idToken: String): List<NexDeploymentRecord> {

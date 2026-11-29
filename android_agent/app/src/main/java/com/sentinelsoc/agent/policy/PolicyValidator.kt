@@ -18,6 +18,8 @@ object PolicyValidator {
         "run_fim_scan",
         "update_fim_paths",
         "configure_nex_key",
+        "refresh_inventory",
+        "update_agent",
         "query_status",
         "block_ip",
         "unblock_ip",

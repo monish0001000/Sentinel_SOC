@@ -28,10 +28,12 @@ import com.sentinelsoc.agent.model.AgentIdentity
 import com.sentinelsoc.agent.model.PolicyAck
 import com.sentinelsoc.agent.model.SecurityAlert
 import com.sentinelsoc.agent.model.SystemTelemetrySnapshot
+import com.sentinelsoc.agent.nex.AgentUpdateStatus
 import com.sentinelsoc.agent.nex.AndroidAppInventoryCollector
 import com.sentinelsoc.agent.nex.AndroidNexEnforcer
 import com.sentinelsoc.agent.nex.NexComplianceAck
 import com.sentinelsoc.agent.nex.NexPolicyValidator
+import com.sentinelsoc.agent.nex.ReleaseVersionComparer
 import com.sentinelsoc.agent.policy.PolicyValidator
 import com.sentinelsoc.agent.security.TelegramUnlockCapture
 import com.sentinelsoc.agent.storage.DurableQueueDb
@@ -73,6 +75,10 @@ class SentinelAgentService : Service() {
     private val processedPolicies = HashSet<String>()
     private val processedNexDeployments = HashSet<String>()
     private var lastAppInventoryAtMs = 0L
+    private var lastUploadedInventoryHash = ""
+    private var cachedAppCount = 0
+    private var lastReleaseCheckMs = 0L
+    private var latestUpdateStatus: AgentUpdateStatus? = null
 
     @Volatile
     private var forceSyncRequested = false
@@ -359,15 +365,37 @@ class SentinelAgentService : Service() {
                         val pending = queueDb.getPendingCount()
                         val syncState = if (pending == 0) "synced" else "syncing"
                         firebase.uploadHeartbeat(currentId, idToken, snap, pending, syncState)
-                        val nowMs = System.currentTimeMillis()
-                        val appsToUpload = if (lastAppInventoryAtMs == 0L || nowMs - lastAppInventoryAtMs >= 120_000L) {
+                        if (lastAppInventoryAtMs == 0L || nowMs - lastAppInventoryAtMs >= 120_000L) {
                             lastAppInventoryAtMs = nowMs
-                            AndroidAppInventoryCollector.discoverInstalledApps(applicationContext)
-                        } else null
-                        firebase.uploadNexSnapshot(currentId, idToken, appsToUpload, nexEnforcer.currentState)
+                            val freshApps = AndroidAppInventoryCollector.discoverInstalledApps(applicationContext)
+                            val invHash = AndroidAppInventoryCollector.computeInventoryHash(freshApps)
+                            cachedAppCount = freshApps.size
+                            if (invHash != lastUploadedInventoryHash) {
+                                firebase.uploadInventory(currentId, idToken, invHash, freshApps)
+                                lastUploadedInventoryHash = invHash
+                            }
+                        }
+                        if (lastReleaseCheckMs == 0L || nowMs - lastReleaseCheckMs >= 600_000L) {
+                            lastReleaseCheckMs = nowMs
+                            val manifest = firebase.fetchReleaseManifest("android", idToken)
+                            val evaluated = ReleaseVersionComparer.evaluateRelease(snap.agentVersion, manifest)
+                            latestUpdateStatus = evaluated
+                            AgentRuntimeState.update(
+                                updateAvailableVersion = if (evaluated.updateState == "update_available") evaluated.availableVersion else "",
+                                updateDownloadUrl = evaluated.availableUrl,
+                                updateSha256 = evaluated.availableSha256
+                            )
+                        }
+                        val statePayload = nexEnforcer.currentState.copy(
+                            appCount = cachedAppCount,
+                            inventoryHash = lastUploadedInventoryHash
+                        )
+                        firebase.uploadNexSnapshot(currentId, idToken, null, statePayload, latestUpdateStatus)
                         pollAndHandleNexDeployments(firebase, currentId, idToken)
-                        pushSnapshotToUi(snap, pending, "Online · NEX ${nexEnforcer.currentState.mode.uppercase()}")
-                        updateNotification("Online · NEX ${nexEnforcer.currentState.mode.uppercase()} · Bat ${snap.batteryPercent ?: "?"}%")
+                        AgentRuntimeState.update(nexMode = nexEnforcer.currentState.mode)
+                        val nexTag = if (nexEnforcer.currentState.mode == "protected") "PROTECTED" else "UNPROTECTED"
+                        pushSnapshotToUi(snap, pending, "Online · $nexTag")
+                        updateNotification("Online · $nexTag · Bat ${snap.batteryPercent ?: "?"}%")
 
                         val unenroll = pollAndHandlePolicies(firebase, currentId, idToken)
                         if (unenroll) {
@@ -588,6 +616,42 @@ class SentinelAgentService : Service() {
                             )
                         }
                     }
+                    "refresh_inventory" -> {
+                        val freshApps = AndroidAppInventoryCollector.discoverInstalledApps(applicationContext)
+                        val invHash = AndroidAppInventoryCollector.computeInventoryHash(freshApps)
+                        cachedAppCount = freshApps.size
+                        firebase.uploadInventory(identity, idToken, invHash, freshApps)
+                        lastUploadedInventoryHash = invHash
+                        PolicyAck(
+                            ackId = "${pol.policyId}_applied",
+                            policyId = pol.policyId,
+                            endpointId = identity.endpointId,
+                            state = "applied",
+                            message = "Refreshed Android installed application inventory (${freshApps.size} packages).",
+                            acknowledgedAtIso = Instant.now().toString()
+                        )
+                    }
+                    "update_agent" -> {
+                        val manifest = firebase.fetchReleaseManifest("android", idToken)
+                        val ver = pol.targetPaths.getOrNull(2)?.takeIf { it.isNotBlank() } ?: manifest?.version ?: ""
+                        val url = pol.targetPaths.getOrNull(0)?.takeIf { it.isNotBlank() } ?: manifest?.downloadUrl ?: ""
+                        val sha = pol.targetPaths.getOrNull(1)?.takeIf { it.isNotBlank() } ?: manifest?.sha256 ?: ""
+                        if (ver.isNotBlank() && url.isNotBlank()) {
+                            AgentRuntimeState.update(
+                                updateAvailableVersion = ver,
+                                updateDownloadUrl = url,
+                                updateSha256 = sha
+                            )
+                        }
+                        PolicyAck(
+                            ackId = "${pol.policyId}_applied",
+                            policyId = pol.policyId,
+                            endpointId = identity.endpointId,
+                            state = "applied",
+                            message = "Android update notification queued in Sentinel app (user confirmation required by Android OS).",
+                            acknowledgedAtIso = Instant.now().toString()
+                        )
+                    }
                     "configure_nex_key" -> {
                         val currentCfg = identityStore.loadConfig()
                         val keyVal = pol.targetPaths.firstOrNull()?.trim() ?: pol.ruleName?.trim().orEmpty()
@@ -740,6 +804,7 @@ class SentinelAgentService : Service() {
         idToken: String
     ) {
         val deployments = firebase.fetchNexDeployments(identity, idToken)
+            .sortedByDescending { it.policyVersion }
         for (dep in deployments) {
             if (processedNexDeployments.contains(dep.deploymentId)) continue
 

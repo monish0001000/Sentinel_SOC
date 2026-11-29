@@ -30,6 +30,7 @@ import {
   EyeOff,
   Server,
   KeyRound,
+  SlidersHorizontal,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { isFirebaseConfigured } from "@/lib/firebase";
@@ -560,6 +561,16 @@ const EndpointManagerPage = () => {
                 <span className={cn("px-2.5 py-0.5 rounded text-[11px] font-bold border uppercase", badge.cls)}>
                   {badge.label}
                 </span>
+                <span
+                  className={cn(
+                    "px-2.5 py-0.5 rounded text-[11px] font-bold border uppercase",
+                    endpoint.nexState?.mode === "protected"
+                      ? "bg-amber-500/15 text-amber-500 border-amber-500/35"
+                      : "bg-emerald-500/15 text-emerald-500 border-emerald-500/35"
+                  )}
+                >
+                  {endpoint.nexState?.mode === "protected" ? "PROTECTED" : "UNPROTECTED"}
+                </span>
                 <span className="text-[11px] font-mono text-muted-foreground bg-muted px-2 py-0.5 rounded">
                   Endpoint Manager
                 </span>
@@ -575,6 +586,12 @@ const EndpointManagerPage = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Button asChild size="sm" className="gap-1.5 font-bold tracking-wide shadow-sm">
+              <Link to={`/dashboard/endpoints/${endpoint.endpointId}/control`}>
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                CONTROL THIS DEVICE
+              </Link>
+            </Button>
             <Button
               size="sm"
               variant="outline"

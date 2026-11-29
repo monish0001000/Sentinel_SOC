@@ -13,6 +13,8 @@ public sealed class InstalledAppRecord
     public string InstallLocation { get; set; } = string.Empty;
     public string Platform { get; set; } = "windows";
     public bool IsSystemApp { get; set; }
+    public bool Launchable { get; set; } = true;
+    public string IconBase64 { get; set; } = string.Empty;
 }
 
 public sealed class NexAppRule
@@ -119,14 +121,37 @@ public sealed class NexCapabilityReport
 public sealed class NexEndpointState
 {
     public string Mode { get; set; } = "normal"; // normal | protected
+    public string RequestedMode { get; set; } = string.Empty;
     public string ActivePolicyId { get; set; } = string.Empty;
     public int ActivePolicyVersion { get; set; }
     public string LastDeploymentId { get; set; } = string.Empty;
     public string EnforcementStatus { get; set; } = "normal"; // normal | enforced | partial | failed
     public string EnforcementMethod { get; set; } = string.Empty;
     public string ComplianceDetail { get; set; } = string.Empty;
+    public int AppCount { get; set; }
+    public string InventoryHash { get; set; } = string.Empty;
+    public DateTimeOffset? InventoryUpdatedAt { get; set; }
     public DateTimeOffset? LastTransitionAt { get; set; }
     public NexCapabilityReport Capabilities { get; set; } = new();
+}
+
+public sealed class AgentReleaseManifest
+{
+    public string Platform { get; set; } = "windows";
+    public string Version { get; set; } = string.Empty;
+    public int BuildNumber { get; set; }
+    public string FileName { get; set; } = string.Empty;
+    public string Sha256 { get; set; } = string.Empty;
+    public string DownloadUrl { get; set; } = string.Empty;
+    public string ReleaseNotes { get; set; } = string.Empty;
+}
+
+public sealed class AgentUpdateStatus
+{
+    public string AvailableVersion { get; set; } = string.Empty;
+    public string UpdateState { get; set; } = "up_to_date"; // up_to_date | update_available | downloading | installing | updated | failed
+    public DateTimeOffset LastCheckedAt { get; set; } = DateTimeOffset.UtcNow;
+    public string ErrorMessage { get; set; } = string.Empty;
 }
 
 public sealed class NexComplianceAck

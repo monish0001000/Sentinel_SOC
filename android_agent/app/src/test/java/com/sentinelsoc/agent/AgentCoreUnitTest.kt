@@ -7,6 +7,7 @@ import com.sentinelsoc.agent.nex.NexAppRule
 import com.sentinelsoc.agent.nex.NexDeploymentRecord
 import com.sentinelsoc.agent.nex.NexPolicyValidator
 import com.sentinelsoc.agent.nex.NexScheduleEvaluator
+import com.sentinelsoc.agent.nex.ReleaseVersionComparer
 import com.sentinelsoc.agent.policy.PolicyValidator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -152,5 +153,12 @@ class AgentCoreUnitTest {
         assertTrue(NexScheduleEvaluator.isAllowedNow(rule, mondayNoon))
         assertFalse(NexScheduleEvaluator.isAllowedNow(rule, mondayNight))
         assertFalse(NexScheduleEvaluator.isAllowedNow(rule.copy(blocked = true), mondayNoon))
+    }
+
+    @Test
+    fun releaseVersionComparer_detectsUpgradesCorrectly() {
+        assertTrue(ReleaseVersionComparer.compareSemver("1.4.0", "1.3.0") > 0)
+        assertEquals(0, ReleaseVersionComparer.compareSemver("1.4.0", "1.4.0"))
+        assertTrue(ReleaseVersionComparer.compareSemver("1.3.9", "1.4.0") < 0)
     }
 }

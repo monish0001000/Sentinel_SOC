@@ -13,7 +13,7 @@ import {
   updateDoc,
 } from "firebase/firestore";
 import { db } from "./firebase";
-import { createSafeFirewallPolicy, EndpointRecord } from "./sentinelFirebaseRepo";
+import { createSafeFirewallPolicy, EndpointRecord, NexInstalledAppRecord } from "./sentinelFirebaseRepo";
 
 export type NexMode = "normal" | "protected";
 export type NexPlatform = "windows" | "android" | "all";
@@ -521,5 +521,142 @@ export function subscribeNexAcks(
       };
     });
     onUpdate(list);
+  });
+}
+
+export interface EndpointInventorySnapshot {
+  apps: NexInstalledAppRecord[];
+  inventoryHash: string;
+  updatedAt: Date | null;
+}
+
+export function subscribeEndpointInventory(
+  ownerUid: string,
+  endpointId: string,
+  onUpdate: (inv: EndpointInventorySnapshot) => void
+): Unsubscribe {
+  if (!db || !endpointId) {
+    onUpdate({ apps: [], inventoryHash: "", updatedAt: null });
+    return () => {};
+  }
+  const ref = doc(db, "users", ownerUid, "endpoints", endpointId, "inventory", "apps");
+  return onSnapshot(ref, (snap) => {
+    if (!snap.exists()) {
+      onUpdate({ apps: [], inventoryHash: "", updatedAt: null });
+      return;
+    }
+    const data = snap.data();
+    const rawApps = Array.isArray(data.apps) ? data.apps : [];
+    const apps: NexInstalledAppRecord[] = rawApps.map((a: Record<string, unknown>) => ({
+      packageId: String(a.packageId || ""),
+      name: String(a.name || a.packageId || "Application"),
+      version: String(a.version || ""),
+      publisher: String(a.publisher || ""),
+      category: String(a.category || "Application"),
+      executablePath: String(a.executablePath || ""),
+      installLocation: String(a.installLocation || ""),
+      platform: String(a.platform || "windows"),
+      isSystemApp: Boolean(a.isSystemApp),
+      launchable: a.launchable !== undefined ? Boolean(a.launchable) : Boolean(a.executablePath || a.packageId),
+      iconBase64: a.iconBase64 ? String(a.iconBase64) : undefined,
+    }));
+    onUpdate({
+      apps,
+      inventoryHash: String(data.inventoryHash || ""),
+      updatedAt: data.updatedAt?.toDate ? data.updatedAt.toDate() : null,
+    });
+  });
+}
+
+export interface AgentReleaseManifest {
+  id: string;
+  platform: "windows" | "android";
+  version: string;
+  buildNumber: number;
+  fileName: string;
+  fileSizeBytes: number;
+  fileSizeLabel: string;
+  sha256: string;
+  signatureInfo: string;
+  downloadUrl: string;
+  releaseNotes: string;
+  publishedAt: Date;
+  publishedBy: string;
+}
+
+export function compareSemver(a: string, b: string): number {
+  const cleanA = (a || "0").replace(/[^0-9.]/g, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const cleanB = (b || "0").replace(/[^0-9.]/g, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(cleanA.length, cleanB.length, 3);
+  for (let i = 0; i < len; i++) {
+    const x = cleanA[i] || 0;
+    const y = cleanB[i] || 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
+export function subscribeReleaseManifests(
+  onUpdate: (releases: { windows: AgentReleaseManifest | null; android: AgentReleaseManifest | null }) => void
+): Unsubscribe {
+  if (!db) {
+    onUpdate({ windows: null, android: null });
+    return () => {};
+  }
+  const q = query(collection(db, "releases"), limit(10));
+  return onSnapshot(q, (snap) => {
+    let windows: AgentReleaseManifest | null = null;
+    let android: AgentReleaseManifest | null = null;
+    snap.docs.forEach((d) => {
+      const data = d.data();
+      const plat = d.id === "android" || data.platform === "android" ? "android" : "windows";
+      const rec: AgentReleaseManifest = {
+        id: d.id,
+        platform: plat,
+        version: String(data.version || ""),
+        buildNumber: Number(data.buildNumber || 0),
+        fileName: String(data.fileName || (plat === "android" ? "SentinelAgent.apk" : "SentinelAgentSetup.exe")),
+        fileSizeBytes: Number(data.fileSizeBytes || 0),
+        fileSizeLabel: String(data.fileSizeLabel || ""),
+        sha256: String(data.sha256 || ""),
+        signatureInfo: String(data.signatureInfo || ""),
+        downloadUrl: String(data.downloadUrl || ""),
+        releaseNotes: String(data.releaseNotes || ""),
+        publishedAt: data.publishedAt?.toDate ? data.publishedAt.toDate() : new Date(),
+        publishedBy: String(data.publishedBy || ""),
+      };
+      if (plat === "android") android = rec;
+      else windows = rec;
+    });
+    onUpdate({ windows, android });
+  });
+}
+
+export async function publishReleaseManifest(
+  ownerUid: string,
+  manifest: Omit<AgentReleaseManifest, "id" | "publishedAt" | "publishedBy">
+): Promise<void> {
+  if (!db) throw new Error("Sentinel backend storage is not configured.");
+  const ref = doc(db, "releases", manifest.platform);
+  await setDoc(ref, {
+    platform: manifest.platform,
+    version: manifest.version.trim(),
+    buildNumber: Math.max(1, Math.floor(manifest.buildNumber)),
+    fileName: manifest.fileName.trim(),
+    fileSizeBytes: Math.max(0, Math.floor(manifest.fileSizeBytes)),
+    fileSizeLabel: manifest.fileSizeLabel.trim(),
+    sha256: manifest.sha256.trim().toLowerCase(),
+    signatureInfo: manifest.signatureInfo.trim(),
+    downloadUrl: manifest.downloadUrl.trim(),
+    releaseNotes: manifest.releaseNotes.trim(),
+    publishedBy: ownerUid,
+    publishedAt: serverTimestamp(),
+  });
+
+  await setDoc(doc(db, "users", ownerUid, "audit", `aud_rel_${manifest.platform}_${Date.now()}`), {
+    actorUid: ownerUid,
+    action: `release_published_${manifest.platform}`,
+    reason: `Published ${manifest.platform} v${manifest.version} (build ${manifest.buildNumber}, sha256=${manifest.sha256.slice(0, 12)}…)`,
+    createdAt: serverTimestamp(),
   });
 }

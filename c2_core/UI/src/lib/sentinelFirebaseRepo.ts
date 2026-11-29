@@ -163,6 +163,15 @@ export interface NexInstalledAppRecord {
   installLocation: string;
   platform: "windows" | "android" | string;
   isSystemApp: boolean;
+  launchable?: boolean;
+  iconBase64?: string;
+}
+
+export interface EndpointUpdateStatusRecord {
+  availableVersion?: string;
+  updateState: "up_to_date" | "update_available" | "downloading" | "installing" | "updated" | "failed" | string;
+  lastCheckedAt?: Date | null;
+  errorMessage?: string;
 }
 
 export interface NexCapabilityRecord {
@@ -186,12 +195,16 @@ export interface NexCapabilityRecord {
 
 export interface NexEndpointStateRecord {
   mode: "normal" | "protected" | string;
+  requestedMode?: "normal" | "protected" | string;
   activePolicyId: string;
   activePolicyVersion: number;
   lastDeploymentId: string;
   enforcementStatus: string;
   enforcementMethod: string;
   complianceDetail: string;
+  appCount?: number;
+  inventoryHash?: string;
+  inventoryUpdatedAt?: Date | null;
   lastTransitionAt?: Date | null;
   capabilities?: NexCapabilityRecord;
 }
@@ -218,6 +231,7 @@ export interface EndpointRecord {
   fimSummary?: FimSummaryRecord;
   installedApps?: NexInstalledAppRecord[];
   nexState?: NexEndpointStateRecord;
+  updateStatus?: EndpointUpdateStatusRecord;
   latestMetrics?: {
     cpuPercent: number;
     memoryPercent: number;
@@ -465,6 +479,8 @@ export function subscribeEndpoints(
                 installLocation: String(app.installLocation || ""),
                 platform: String(app.platform || "windows"),
                 isSystemApp: Boolean(app.isSystemApp),
+                launchable: app.launchable !== undefined ? Boolean(app.launchable) : Boolean(app.executablePath || app.packageId),
+                iconBase64: app.iconBase64 ? String(app.iconBase64) : undefined,
               }))
             : [],
           nexState: data.nexState
@@ -479,15 +495,29 @@ export function subscribeEndpoints(
                     : typeof rawTrans === "string"
                       ? new Date(rawTrans)
                       : null;
+                const rawInvUpd = data.nexState.inventoryUpdatedAt as
+                  | { toDate?: () => Date }
+                  | string
+                  | undefined;
+                const invDate =
+                  rawInvUpd && typeof rawInvUpd === "object" && typeof rawInvUpd.toDate === "function"
+                    ? rawInvUpd.toDate()
+                    : typeof rawInvUpd === "string"
+                      ? new Date(rawInvUpd)
+                      : null;
                 const cap = data.nexState.capabilities as Record<string, unknown> | undefined;
                 return {
                   mode: String(data.nexState.mode || "normal"),
+                  requestedMode: data.nexState.requestedMode ? String(data.nexState.requestedMode) : undefined,
                   activePolicyId: String(data.nexState.activePolicyId || ""),
                   activePolicyVersion: Number(data.nexState.activePolicyVersion || 0),
                   lastDeploymentId: String(data.nexState.lastDeploymentId || ""),
                   enforcementStatus: String(data.nexState.enforcementStatus || "normal"),
                   enforcementMethod: String(data.nexState.enforcementMethod || ""),
                   complianceDetail: String(data.nexState.complianceDetail || ""),
+                  appCount: data.nexState.appCount !== undefined ? Number(data.nexState.appCount) : undefined,
+                  inventoryHash: data.nexState.inventoryHash ? String(data.nexState.inventoryHash) : undefined,
+                  inventoryUpdatedAt: invDate,
                   lastTransitionAt: transDate,
                   capabilities: cap
                     ? {
@@ -511,6 +541,20 @@ export function subscribeEndpoints(
                     : undefined,
                 };
               })()
+            : undefined,
+          updateStatus: data.updateStatus
+            ? {
+                availableVersion: data.updateStatus.availableVersion
+                  ? String(data.updateStatus.availableVersion)
+                  : undefined,
+                updateState: String(data.updateStatus.updateState || "up_to_date"),
+                lastCheckedAt: data.updateStatus.lastCheckedAt?.toDate
+                  ? data.updateStatus.lastCheckedAt.toDate()
+                  : null,
+                errorMessage: data.updateStatus.errorMessage
+                  ? String(data.updateStatus.errorMessage)
+                  : undefined,
+              }
             : undefined,
           latestMetrics: data.latestMetrics,
         };
@@ -574,7 +618,9 @@ export type EndpointPolicyAction =
   | "configure_telegram"
   | "run_fim_scan"
   | "update_fim_paths"
-  | "configure_nex_key";
+  | "configure_nex_key"
+  | "refresh_inventory"
+  | "update_agent";
 
 export async function createSafeFirewallPolicy(params: {
   ownerUid: string;
@@ -807,7 +853,15 @@ export async function removeEndpointCompletely(
     throw new Error("Sentinel backend storage is not configured.");
   }
 
-  for (const sub of ["alerts", "telemetry", "policies", "policyAcks", "nexDeployments", "nexAcks"]) {
+  for (const sub of [
+    "alerts",
+    "telemetry",
+    "policies",
+    "policyAcks",
+    "nexDeployments",
+    "nexAcks",
+    "inventory",
+  ]) {
     await deleteSubcollectionDocs(ownerUid, endpointId, sub);
   }
 

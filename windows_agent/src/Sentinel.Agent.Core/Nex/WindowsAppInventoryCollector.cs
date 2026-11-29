@@ -1,10 +1,17 @@
+using System.Collections.Concurrent;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text;
 using Microsoft.Win32;
 
 namespace Sentinel.Agent.Core.Nex;
 
 public static class WindowsAppInventoryCollector
 {
+    private static readonly ConcurrentDictionary<string, string> IconBase64Cache = new(StringComparer.OrdinalIgnoreCase);
+
     private static readonly string[] UninstallRoots =
     {
         @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
@@ -39,14 +46,131 @@ public static class WindowsAppInventoryCollector
                 // Ignore user hive access issues
             }
 
+            ScanAppPaths(seen);
             AddBuiltInWindowsApps(seen);
         }
 
-        return seen.Values
-            .OrderByDescending(a => !string.IsNullOrEmpty(a.ExecutablePath))
+        var result = seen.Values
+            .OrderByDescending(a => a.Launchable && !string.IsNullOrEmpty(a.ExecutablePath))
+            .ThenBy(a => a.IsSystemApp)
             .ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
             .Take(maxCount)
             .ToList();
+
+        if (OperatingSystem.IsWindows())
+        {
+            int iconsExtracted = 0;
+            foreach (var app in result)
+            {
+                if (iconsExtracted >= 80) break;
+                if (app.Launchable && !string.IsNullOrWhiteSpace(app.ExecutablePath))
+                {
+                    app.IconBase64 = ExtractPngIconBase64(app.ExecutablePath);
+                    if (!string.IsNullOrEmpty(app.IconBase64))
+                        iconsExtracted++;
+                }
+            }
+        }
+
+        return result;
+    }
+
+    public static string ComputeInventoryHash(IEnumerable<InstalledAppRecord> apps)
+    {
+        var sb = new StringBuilder();
+        foreach (var app in apps.OrderBy(a => a.PackageId, StringComparer.OrdinalIgnoreCase))
+        {
+            sb.Append(app.PackageId).Append('|')
+              .Append(app.Name).Append('|')
+              .Append(app.Version).Append('|')
+              .Append(app.ExecutablePath).Append('\n');
+        }
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
+        return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    private static void ScanAppPaths(Dictionary<string, InstalledAppRecord> seen)
+    {
+        try
+        {
+            using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Default);
+            using var appPaths = baseKey.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths");
+            if (appPaths == null) return;
+
+            foreach (var subName in appPaths.GetSubKeyNames())
+            {
+                try
+                {
+                    using var sub = appPaths.OpenSubKey(subName);
+                    var rawPath = (sub?.GetValue(null)?.ToString() ?? "").Trim().Trim('"');
+                    if (string.IsNullOrWhiteSpace(rawPath) || !rawPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (!File.Exists(rawPath)) continue;
+
+                    var pkg = Path.GetFileName(rawPath).ToLowerInvariant();
+                    if (seen.Values.Any(v => v.PackageId.Equals(pkg, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+
+                    var friendlyName = Path.GetFileNameWithoutExtension(subName);
+                    if (!seen.ContainsKey(friendlyName))
+                    {
+                        seen[friendlyName] = new InstalledAppRecord
+                        {
+                            PackageId = pkg,
+                            Name = friendlyName,
+                            Version = string.Empty,
+                            Publisher = string.Empty,
+                            Category = ClassifyCategory(friendlyName, "", pkg),
+                            ExecutablePath = rawPath,
+                            InstallLocation = Path.GetDirectoryName(rawPath) ?? string.Empty,
+                            Platform = "windows",
+                            IsSystemApp = false,
+                            Launchable = true
+                        };
+                    }
+                }
+                catch
+                {
+                    // Skip malformed App Paths key
+                }
+            }
+        }
+        catch
+        {
+            // Ignore unreachable App Paths
+        }
+    }
+
+    private static string ExtractPngIconBase64(string exePath)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(exePath))
+            return string.Empty;
+
+        if (IconBase64Cache.TryGetValue(exePath, out var cached))
+            return cached;
+
+        try
+        {
+            if (!File.Exists(exePath)) return string.Empty;
+            using var icon = Icon.ExtractAssociatedIcon(exePath);
+            if (icon == null) return string.Empty;
+            using var bmp = new Bitmap(24, 24);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawIcon(icon, new Rectangle(0, 0, 24, 24));
+            }
+            using var ms = new MemoryStream();
+            bmp.Save(ms, ImageFormat.Png);
+            var b64 = ms.Length <= 4096 ? Convert.ToBase64String(ms.ToArray()) : string.Empty;
+            IconBase64Cache[exePath] = b64;
+            return b64;
+        }
+        catch
+        {
+            IconBase64Cache[exePath] = string.Empty;
+            return string.Empty;
+        }
     }
 
     private static void ScanRegistryUninstallKey(RegistryHive hive, string path, Dictionary<string, InstalledAppRecord> seen)
@@ -102,7 +226,8 @@ public static class WindowsAppInventoryCollector
                         ExecutablePath = exePath,
                         InstallLocation = installLoc,
                         Platform = "windows",
-                        IsSystemApp = false
+                        IsSystemApp = false,
+                        Launchable = !string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath)
                     };
                 }
             }
@@ -139,7 +264,8 @@ public static class WindowsAppInventoryCollector
                     ExecutablePath = exe,
                     InstallLocation = Path.GetDirectoryName(exe) ?? string.Empty,
                     Platform = "windows",
-                    IsSystemApp = true
+                    IsSystemApp = true,
+                    Launchable = File.Exists(exe)
                 };
             }
         }

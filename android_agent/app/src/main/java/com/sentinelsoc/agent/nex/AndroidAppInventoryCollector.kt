@@ -6,8 +6,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
 import android.os.Build
+import android.util.Base64
 import com.sentinelsoc.agent.service.SentinelDeviceAdminReceiver
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 data class InstalledAndroidApp(
     val packageId: String,
@@ -15,10 +22,14 @@ data class InstalledAndroidApp(
     val version: String,
     val publisher: String,
     val category: String,
-    val isSystemApp: Boolean
+    val isSystemApp: Boolean,
+    val launchable: Boolean = true,
+    val iconBase64: String = ""
 )
 
 object AndroidAppInventoryCollector {
+
+    private val iconCache = ConcurrentHashMap<String, String>()
 
     fun detectCapabilities(context: Context): NexCapabilityReport {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
@@ -39,7 +50,7 @@ object AndroidAppInventoryCollector {
         val note = if (isDo) {
             "Android Enterprise Device Owner active: Lock Task Mode, persistent Home launcher, package suspension, and OS user restrictions supported."
         } else {
-            "Personal/Standard Android ($family, Android ${Build.VERSION.RELEASE}): Software Sentinel Workspace + schedule controls active. Full OS LockTask, persistent Home, and package blocking require Device Owner provisioning."
+            "Personal Android phone compatible ($family, Android ${Build.VERSION.RELEASE}): Custom Sentinel NEX Home Launcher displays approved apps without factory reset. Hiding apps does not block launching via Settings or default Home."
         }
 
         return NexCapabilityReport(
@@ -75,7 +86,8 @@ object AndroidAppInventoryCollector {
                 version = version,
                 publisher = pkg.substringBefore(".").uppercase(),
                 category = categorizePackage(pkg, label, ai),
-                isSystemApp = isSys
+                isSystemApp = isSys,
+                launchable = true
             )
         }
 
@@ -89,17 +101,53 @@ object AndroidAppInventoryCollector {
             if (isSys) continue
             val label = runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault(pkg)
             val version = runCatching { pm.getPackageInfo(pkg, 0).versionName ?: "" }.getOrDefault("")
+            val hasLaunch = pm.getLaunchIntentForPackage(pkg) != null
             seen[pkg] = InstalledAndroidApp(
                 packageId = pkg,
                 name = label,
                 version = version,
                 publisher = pkg.substringBefore(".").uppercase(),
                 category = categorizePackage(pkg, label, ai),
-                isSystemApp = false
+                isSystemApp = false,
+                launchable = hasLaunch
             )
         }
 
-        return seen.values.sortedBy { it.name.lowercase() }.take(maxCount)
+        val sorted = seen.values
+            .sortedWith(compareByDescending<InstalledAndroidApp> { it.launchable }.thenBy { it.isSystemApp }.thenBy { it.name.lowercase() })
+            .take(maxCount)
+
+        var iconsCount = 0
+        return sorted.map { app ->
+            if (app.launchable && iconsCount < 80) {
+                val b64 = extractPngIconBase64(pm, app.packageId)
+                if (b64.isNotEmpty()) iconsCount++
+                app.copy(iconBase64 = b64)
+            } else app
+        }
+    }
+
+    fun computeInventoryHash(apps: List<InstalledAndroidApp>): String {
+        val raw = apps.sortedBy { it.packageId }.joinToString("\n") { "${it.packageId}|${it.name}|${it.version}|${it.launchable}" }
+        val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun extractPngIconBase64(pm: PackageManager, pkg: String): String {
+        iconCache[pkg]?.let { return it }
+        val b64 = runCatching {
+            val d: Drawable = pm.getApplicationIcon(pkg)
+            val bmp = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            d.setBounds(0, 0, canvas.width, canvas.height)
+            d.draw(canvas)
+            val baos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 90, baos)
+            val bytes = baos.toByteArray()
+            if (bytes.size <= 4096) Base64.encodeToString(bytes, Base64.NO_WRAP) else ""
+        }.getOrDefault("")
+        iconCache[pkg] = b64
+        return b64
     }
 
     private fun categorizePackage(pkg: String, label: String, ai: ApplicationInfo): String {

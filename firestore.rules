@@ -12,6 +12,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isAdminOperator() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
     }
@@ -103,7 +107,7 @@ service cloud.firestore {
               'networkInterfaces', 'activeConnections', 'firewallEnabled',
               'agentIntegrityHash', 'deviceSensors',
               'processTree', 'fimSummary', 'loginEvents',
-              'installedApps', 'nexState'
+              'installedApps', 'nexState', 'updateStatus'
             ])
             && request.resource.data.lastSeenAt is timestamp);
 
@@ -154,7 +158,8 @@ service cloud.firestore {
               'enable_firewall_profile',
               'isolate_host', 'unisolate_host',
               'query_status', 'sync_now', 'unenroll_agent', 'lock_screen',
-              'configure_telegram', 'run_fim_scan', 'update_fim_paths', 'configure_nex_key'
+              'configure_telegram', 'run_fim_scan', 'update_fim_paths', 'configure_nex_key',
+              'refresh_inventory', 'update_agent'
             ]
             && request.resource.data.createdBy == uid
             && request.resource.data.expiresAt is timestamp
@@ -171,6 +176,15 @@ service cloud.firestore {
             && request.resource.data.state in ['received', 'applied', 'rejected', 'expired', 'failed']
             && request.resource.data.acknowledgedAt is timestamp;
           allow update, delete: if isOwner(uid);
+        }
+
+        // Sentinel NEX installed application inventory (subcollection keeps heartbeats lightweight)
+        match /inventory/{docId} {
+          allow read: if isOwner(uid) || isEnrolledAgent(uid, endpointId);
+          allow create, update: if isEnrolledAgent(uid, endpointId)
+            && request.resource.data.endpointId == endpointId
+            && request.resource.data.updatedAt is timestamp;
+          allow delete: if isOwner(uid);
         }
 
         // Sentinel NEX managed-environment deployments (written ONLY by owner; read-only by agent)
@@ -223,6 +237,20 @@ service cloud.firestore {
         allow read, create: if isOwner(uid);
         allow update, delete: if false;
       }
+    }
+
+    // Verified agent release manifests (read by authenticated operators/agents; write ONLY by non-anonymous operators)
+    match /releases/{platform} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdminOperator()
+        && platform in ['windows', 'android']
+        && request.resource.data.platform == platform
+        && request.resource.data.version is string
+        && request.resource.data.buildNumber is int
+        && request.resource.data.sha256 is string
+        && request.resource.data.downloadUrl is string
+        && request.resource.data.publishedAt is timestamp;
+      allow delete: if isAdminOperator();
     }
   }
 }

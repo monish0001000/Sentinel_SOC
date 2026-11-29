@@ -80,6 +80,10 @@ public sealed class AgentWorker : BackgroundService
         var lastFimScan = DateTimeOffset.MinValue;
         var lastAppInventory = DateTimeOffset.MinValue;
         List<InstalledAppRecord>? latestInstalledApps = null;
+        string lastInstalledHash = string.Empty;
+        string lastUploadedInventoryHash = string.Empty;
+        var lastReleaseCheck = DateTimeOffset.MinValue;
+        AgentUpdateStatus? latestUpdateStatus = null;
         var nextSyncAllowedAt = DateTimeOffset.MinValue;
 
         // Run initial fast FIM baseline scan immediately on service startup
@@ -144,12 +148,14 @@ public sealed class AgentWorker : BackgroundService
                     queueStore.Enqueue(QueueItemType.Alert, nexAlert.IdempotencyKey, JsonSerializer.Serialize(nexAlert));
                 }
 
-                List<InstalledAppRecord>? appsToUpload = null;
                 if ((now - lastAppInventory).TotalSeconds >= 120 || latestInstalledApps == null)
                 {
                     lastAppInventory = now;
                     latestInstalledApps = WindowsAppInventoryCollector.DiscoverInstalledApps(120);
-                    appsToUpload = latestInstalledApps;
+                    lastInstalledHash = WindowsAppInventoryCollector.ComputeInventoryHash(latestInstalledApps);
+                    nexEnforcer.CurrentState.AppCount = latestInstalledApps.Count;
+                    nexEnforcer.CurrentState.InventoryHash = lastInstalledHash;
+                    nexEnforcer.CurrentState.InventoryUpdatedAt = now;
                 }
 
                 // Ingest completed post-lock unlock camera alerts from interactive desktop watcher
@@ -172,7 +178,31 @@ public sealed class AgentWorker : BackgroundService
                         // 1. Drain durable queue (Alerts, PolicyAcks, Historical Samples)
                         await DrainQueueAsync(firebase, identity, idToken, queueStore, stoppingToken);
 
-                        // 2. Upload current heartbeat & latest metrics (+ NEX state & periodic app inventory)
+                        // 2. Upload lightweight inventory subcollection ONLY when installed apps change
+                        if (latestInstalledApps != null && !string.IsNullOrEmpty(lastInstalledHash) &&
+                            !string.Equals(lastInstalledHash, lastUploadedInventoryHash, StringComparison.Ordinal))
+                        {
+                            await firebase.UploadInventoryAsync(identity, idToken, lastInstalledHash, latestInstalledApps, stoppingToken);
+                            lastUploadedInventoryHash = lastInstalledHash;
+                        }
+
+                        // 2b. Check release manifest periodically (every 10 minutes)
+                        if ((now - lastReleaseCheck).TotalSeconds >= 600 || latestUpdateStatus == null)
+                        {
+                            lastReleaseCheck = now;
+                            try
+                            {
+                                var manifest = await firebase.FetchReleaseManifestAsync("windows", idToken, stoppingToken);
+                                latestUpdateStatus = WindowsReleaseUpdater.EvaluateRelease(snapshot.AgentVersion, manifest);
+                                WindowsReleaseUpdater.WriteWorkspaceUpdateBanner(_dataDir, snapshot.AgentVersion, latestUpdateStatus, manifest);
+                            }
+                            catch (Exception relEx)
+                            {
+                                _logger.LogDebug(relEx, "Non-fatal release check error.");
+                            }
+                        }
+
+                        // 2c. Upload current heartbeat & latest metrics (+ lightweight NEX state & updateStatus)
                         var pending = queueStore.GetPendingCount();
                         var syncState = pending == 0 ? AgentSyncStates.Synced : AgentSyncStates.Syncing;
                         await firebase.UploadHeartbeatAsync(
@@ -182,8 +212,9 @@ public sealed class AgentWorker : BackgroundService
                             pending,
                             syncState,
                             stoppingToken,
-                            appsToUpload,
-                            nexEnforcer.CurrentState);
+                            null,
+                            nexEnforcer.CurrentState,
+                            latestUpdateStatus);
 
                         // 3. Poll & evaluate Sentinel NEX Managed Environment deployments
                         await PollAndApplyNexDeploymentsAsync(
@@ -351,7 +382,7 @@ public sealed class AgentWorker : BackgroundService
         {
             if (_processedPolicies.Contains(policy.PolicyId)) continue;
 
-            if (policy.Action is "sync_now" or "unenroll_agent" or "lock_screen" or "configure_telegram" or "run_fim_scan" or "update_fim_paths" or "configure_nex_key")
+            if (policy.Action is "sync_now" or "unenroll_agent" or "lock_screen" or "configure_telegram" or "run_fim_scan" or "update_fim_paths" or "configure_nex_key" or "refresh_inventory" or "update_agent")
             {
                 var (valid, reason) = firewallManager.ValidatePolicy(policy, identity.EndpointId);
                 PolicyAck ack;
@@ -419,6 +450,60 @@ public sealed class AgentWorker : BackgroundService
                         Message = $"Telemetry synced: CPU {fresh.CpuPercent:F1}%, RAM {fresh.MemoryPercent:F1}%, {fresh.ProcessTree.Count} process nodes, {fresh.ActiveConnections.Count} sockets.",
                         AcknowledgedAt = DateTimeOffset.UtcNow
                     };
+                }
+                else if (policy.Action == "refresh_inventory")
+                {
+                    var freshApps = WindowsAppInventoryCollector.DiscoverInstalledApps(120);
+                    var freshHash = WindowsAppInventoryCollector.ComputeInventoryHash(freshApps);
+                    await firebase.UploadInventoryAsync(identity, idToken, freshHash, freshApps, ct);
+                    ack = new PolicyAck
+                    {
+                        AckId = $"{policy.PolicyId}_applied",
+                        PolicyId = policy.PolicyId,
+                        EndpointId = identity.EndpointId,
+                        State = "applied",
+                        Message = $"Refreshed Windows installed application inventory ({freshApps.Count} apps).",
+                        AcknowledgedAt = DateTimeOffset.UtcNow
+                    };
+                }
+                else if (policy.Action == "update_agent")
+                {
+                    var manifest = await firebase.FetchReleaseManifestAsync("windows", idToken, ct);
+                    var url = policy.TargetPaths.ElementAtOrDefault(0)?.Trim();
+                    if (string.IsNullOrWhiteSpace(url)) url = manifest?.DownloadUrl;
+                    var sha = policy.TargetPaths.ElementAtOrDefault(1)?.Trim();
+                    if (string.IsNullOrWhiteSpace(sha)) sha = manifest?.Sha256;
+                    var ver = policy.TargetPaths.ElementAtOrDefault(2)?.Trim();
+                    if (string.IsNullOrWhiteSpace(ver)) ver = manifest?.Version ?? "latest";
+
+                    using var dlHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(4) };
+                    var (dlOk, stagedExe, dlErr) = await WindowsReleaseUpdater.DownloadAndVerifyInstallerAsync(
+                        dlHttp, url ?? string.Empty, sha ?? string.Empty, ver, ct);
+
+                    if (dlOk && WindowsReleaseUpdater.LaunchDetachedSilentUpgrade(stagedExe))
+                    {
+                        ack = new PolicyAck
+                        {
+                            AckId = $"{policy.PolicyId}_applied",
+                            PolicyId = policy.PolicyId,
+                            EndpointId = identity.EndpointId,
+                            State = "applied",
+                            Message = $"SHA-256 verified Windows installer v{ver}. Silent service upgrade initiated.",
+                            AcknowledgedAt = DateTimeOffset.UtcNow
+                        };
+                    }
+                    else
+                    {
+                        ack = new PolicyAck
+                        {
+                            AckId = $"{policy.PolicyId}_failed",
+                            PolicyId = policy.PolicyId,
+                            EndpointId = identity.EndpointId,
+                            State = "failed",
+                            Message = string.IsNullOrWhiteSpace(dlErr) ? "Failed to stage verified update installer." : dlErr,
+                            AcknowledgedAt = DateTimeOffset.UtcNow
+                        };
+                    }
                 }
                 else if (policy.Action == "configure_nex_key")
                 {
@@ -589,7 +674,7 @@ public sealed class AgentWorker : BackgroundService
             ? identity.NexSigningKey
             : config.NexSigningKey;
 
-        foreach (var dep in deployments.OrderBy(d => d.CreatedAt))
+        foreach (var dep in deployments.OrderByDescending(d => d.PolicyVersion).ThenByDescending(d => d.CreatedAt))
         {
             if (_processedPolicies.Contains($"nex:{dep.DeploymentId}")) continue;
 

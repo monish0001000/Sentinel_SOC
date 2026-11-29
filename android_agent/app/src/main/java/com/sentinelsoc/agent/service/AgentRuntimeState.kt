@@ -20,6 +20,10 @@ data class AgentUiSnapshot(
     val cameraMicLabel: String = "Idle / Off",
     val locationLabel: String = "Checking...",
     val socketsLabel: String = "0",
+    val nexMode: String = "normal",
+    val updateAvailableVersion: String = "",
+    val updateDownloadUrl: String = "",
+    val updateSha256: String = "",
     val logs: List<String> = emptyList()
 )
 
@@ -41,7 +45,11 @@ object AgentRuntimeState {
         batteryLabel: String = _state.value.batteryLabel,
         cameraMicLabel: String = _state.value.cameraMicLabel,
         locationLabel: String = _state.value.locationLabel,
-        socketsLabel: String = _state.value.socketsLabel
+        socketsLabel: String = _state.value.socketsLabel,
+        nexMode: String = _state.value.nexMode,
+        updateAvailableVersion: String = _state.value.updateAvailableVersion,
+        updateDownloadUrl: String = _state.value.updateDownloadUrl,
+        updateSha256: String = _state.value.updateSha256
     ) {
         _state.value = _state.value.copy(
             running = running,
@@ -55,7 +63,11 @@ object AgentRuntimeState {
             batteryLabel = batteryLabel,
             cameraMicLabel = cameraMicLabel,
             locationLabel = locationLabel,
-            socketsLabel = socketsLabel
+            socketsLabel = socketsLabel,
+            nexMode = nexMode,
+            updateAvailableVersion = updateAvailableVersion,
+            updateDownloadUrl = updateDownloadUrl,
+            updateSha256 = updateSha256
         )
     }
 

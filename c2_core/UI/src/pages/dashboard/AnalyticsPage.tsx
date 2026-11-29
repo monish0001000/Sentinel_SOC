@@ -17,10 +17,9 @@ import {
 } from "recharts";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { useAuth } from "@/context/AuthContext";
+import { useSelectedEndpoint } from "@/context/EndpointContext";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import {
-  EndpointRecord,
-  subscribeEndpoints,
   subscribeEndpointTelemetry,
   TelemetrySampleRecord,
 } from "@/lib/sentinelFirebaseRepo";
@@ -36,24 +35,16 @@ const EmptyChartState = ({ label }: { label: string }) => (
 const AnalyticsPage = () => {
   const { chartData, topIPs, threatTypes, targetedPorts, connectionStatus } = useWebSocket();
   const { user } = useAuth();
-  const [endpoints, setEndpoints] = useState<EndpointRecord[]>([]);
+  const { selectedEndpointId } = useSelectedEndpoint();
   const [samples, setSamples] = useState<TelemetrySampleRecord[]>([]);
 
   useEffect(() => {
-    if (!isFirebaseConfigured || !user?.uid) {
-      setEndpoints([]);
-      return;
-    }
-    return subscribeEndpoints(user.uid, setEndpoints);
-  }, [user?.uid]);
-
-  useEffect(() => {
-    if (!isFirebaseConfigured || !user?.uid || endpoints.length === 0) {
+    if (!isFirebaseConfigured || !user?.uid || !selectedEndpointId) {
       setSamples([]);
       return;
     }
-    return subscribeEndpointTelemetry(user.uid, endpoints[0].endpointId, setSamples);
-  }, [user?.uid, endpoints]);
+    return subscribeEndpointTelemetry(user.uid, selectedEndpointId, setSamples);
+  }, [user?.uid, selectedEndpointId]);
 
   const telemetrySeries = useMemo(
     () =>

@@ -180,7 +180,8 @@ public sealed class FirebaseClient : IDisposable
         string syncState,
         CancellationToken ct,
         List<InstalledAppRecord>? installedApps = null,
-        NexEndpointState? nexState = null)
+        NexEndpointState? nexState = null,
+        AgentUpdateStatus? updateStatus = null)
     {
         var maskFields = new List<string>
         {
@@ -189,8 +190,8 @@ public sealed class FirebaseClient : IDisposable
             "pendingQueueCount", "latestMetrics", "activeConnections", "firewallEnabled", "agentIntegrityHash", "deviceSensors",
             "processTree", "fimSummary", "loginEvents"
         };
-        if (installedApps != null) maskFields.Add("installedApps");
         if (nexState != null) maskFields.Add("nexState");
+        if (updateStatus != null) maskFields.Add("updateStatus");
 
         var mask = string.Join("&", maskFields.Select(f => $"updateMask.fieldPaths={f}"));
 
@@ -352,29 +353,6 @@ public sealed class FirebaseClient : IDisposable
             }
         };
 
-        if (installedApps != null)
-        {
-            var appVals = installedApps.Take(120).Select(a => new
-            {
-                mapValue = new
-                {
-                    fields = new
-                    {
-                        packageId = StringVal(a.PackageId),
-                        name = StringVal(a.Name),
-                        version = StringVal(a.Version),
-                        publisher = StringVal(a.Publisher),
-                        category = StringVal(a.Category),
-                        executablePath = StringVal(a.ExecutablePath),
-                        installLocation = StringVal(a.InstallLocation),
-                        platform = StringVal(a.Platform),
-                        isSystemApp = BoolVal(a.IsSystemApp)
-                    }
-                }
-            }).ToArray();
-            payloadFields["installedApps"] = new { arrayValue = new { values = appVals } };
-        }
-
         if (nexState != null)
         {
             payloadFields["nexState"] = new
@@ -384,12 +362,15 @@ public sealed class FirebaseClient : IDisposable
                     fields = new Dictionary<string, object>
                     {
                         ["mode"] = StringVal(nexState.Mode),
+                        ["requestedMode"] = StringVal(nexState.RequestedMode),
                         ["activePolicyId"] = StringVal(nexState.ActivePolicyId),
                         ["activePolicyVersion"] = IntVal(nexState.ActivePolicyVersion),
                         ["lastDeploymentId"] = StringVal(nexState.LastDeploymentId),
                         ["enforcementStatus"] = StringVal(nexState.EnforcementStatus),
                         ["enforcementMethod"] = StringVal(nexState.EnforcementMethod),
                         ["complianceDetail"] = StringVal(nexState.ComplianceDetail),
+                        ["appCount"] = IntVal(nexState.AppCount),
+                        ["inventoryHash"] = StringVal(nexState.InventoryHash),
                         ["lastTransitionAt"] = TimestampVal(nexState.LastTransitionAt ?? DateTimeOffset.UtcNow),
                         ["capabilities"] = new
                         {
@@ -415,9 +396,95 @@ public sealed class FirebaseClient : IDisposable
             };
         }
 
+        if (updateStatus != null)
+        {
+            payloadFields["updateStatus"] = new
+            {
+                mapValue = new
+                {
+                    fields = new
+                    {
+                        availableVersion = StringVal(updateStatus.AvailableVersion),
+                        updateState = StringVal(updateStatus.UpdateState),
+                        lastCheckedAt = TimestampVal(updateStatus.LastCheckedAt),
+                        errorMessage = StringVal(updateStatus.ErrorMessage)
+                    }
+                }
+            };
+        }
+
+        _ = installedApps; // Uploaded via dedicated lightweight subcollection /inventory/apps
         var payload = new { fields = payloadFields };
 
         await SendFirestoreRequestAsync(HttpMethod.Patch, url, idToken, payload, ct);
+    }
+
+    public async Task UploadInventoryAsync(
+        AgentIdentity identity,
+        string idToken,
+        string inventoryHash,
+        List<InstalledAppRecord> apps,
+        CancellationToken ct)
+    {
+        var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/inventory/apps";
+        var appVals = apps.Take(120).Select(a => new
+        {
+            mapValue = new
+            {
+                fields = new
+                {
+                    packageId = StringVal(a.PackageId),
+                    name = StringVal(a.Name),
+                    version = StringVal(a.Version),
+                    publisher = StringVal(a.Publisher),
+                    category = StringVal(a.Category),
+                    executablePath = StringVal(a.ExecutablePath),
+                    installLocation = StringVal(a.InstallLocation),
+                    platform = StringVal(a.Platform),
+                    isSystemApp = BoolVal(a.IsSystemApp),
+                    launchable = BoolVal(a.Launchable),
+                    iconBase64 = StringVal(a.IconBase64)
+                }
+            }
+        }).ToArray();
+
+        var payload = new
+        {
+            fields = new
+            {
+                endpointId = StringVal(identity.EndpointId),
+                inventoryHash = StringVal(inventoryHash),
+                updatedAt = TimestampVal(DateTimeOffset.UtcNow),
+                apps = new { arrayValue = new { values = appVals } }
+            }
+        };
+
+        await SendFirestoreRequestAsync(HttpMethod.Patch, url, idToken, payload, ct);
+    }
+
+    public async Task<AgentReleaseManifest?> FetchReleaseManifestAsync(string platform, string idToken, CancellationToken ct)
+    {
+        var url = $"{FirestoreBaseUrl}/releases/{Uri.EscapeDataString(platform)}";
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", idToken);
+
+        using var resp = await _http.SendAsync(req, ct);
+        if (!resp.IsSuccessStatusCode) return null;
+
+        var json = await resp.Content.ReadAsStringAsync(ct);
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("fields", out var f)) return null;
+
+        return new AgentReleaseManifest
+        {
+            Platform = GetStr(f, "platform"),
+            Version = GetStr(f, "version"),
+            BuildNumber = GetOptInt(f, "buildNumber") ?? 0,
+            FileName = GetStr(f, "fileName"),
+            Sha256 = GetStr(f, "sha256"),
+            DownloadUrl = GetStr(f, "downloadUrl"),
+            ReleaseNotes = GetStr(f, "releaseNotes")
+        };
     }
 
     public async Task UploadTelemetrySampleAsync(AgentIdentity identity, string idToken, SystemTelemetrySnapshot snap, CancellationToken ct)

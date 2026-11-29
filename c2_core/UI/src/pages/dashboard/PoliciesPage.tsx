@@ -1,54 +1,51 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Shield, ArrowRight, Clock, CheckCircle2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/context/AuthContext";
+import { useSelectedEndpoint } from "@/context/EndpointContext";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import {
   DesiredFirewallPolicyRecord,
-  EndpointRecord,
   FirewallPolicyAck,
   subscribeEndpointPolicies,
-  subscribeEndpoints,
   subscribePolicyAcks,
 } from "@/lib/sentinelFirebaseRepo";
 import { cn } from "@/lib/utils";
 
 const PoliciesPage = () => {
   const { user } = useAuth();
-  const [endpoints, setEndpoints] = useState<EndpointRecord[]>([]);
+  const { endpoints } = useSelectedEndpoint();
   const [policiesByEp, setPoliciesByEp] = useState<Record<string, DesiredFirewallPolicyRecord[]>>({});
   const [acksByEp, setAcksByEp] = useState<Record<string, FirewallPolicyAck[]>>({});
 
-  useEffect(() => {
-    if (!isFirebaseConfigured || !user?.uid) {
-      setEndpoints([]);
-      return;
-    }
-    return subscribeEndpoints(user.uid, setEndpoints);
-  }, [user?.uid]);
+  const endpointIdsKey = useMemo(
+    () => endpoints.map((e) => e.endpointId).sort().join("|"),
+    [endpoints]
+  );
 
   useEffect(() => {
-    if (!isFirebaseConfigured || !user?.uid || endpoints.length === 0) {
+    if (!isFirebaseConfigured || !user?.uid || !endpointIdsKey) {
       setPoliciesByEp({});
       setAcksByEp({});
       return;
     }
+    const ids = endpointIdsKey.split("|").filter(Boolean);
     const unsubs: (() => void)[] = [];
-    endpoints.forEach((ep) => {
+    ids.forEach((epId) => {
       unsubs.push(
-        subscribeEndpointPolicies(user.uid, ep.endpointId, (list) => {
-          setPoliciesByEp((prev) => ({ ...prev, [ep.endpointId]: list }));
+        subscribeEndpointPolicies(user.uid, epId, (list) => {
+          setPoliciesByEp((prev) => ({ ...prev, [epId]: list }));
         })
       );
       unsubs.push(
-        subscribePolicyAcks(user.uid, ep.endpointId, (list) => {
-          setAcksByEp((prev) => ({ ...prev, [ep.endpointId]: list }));
+        subscribePolicyAcks(user.uid, epId, (list) => {
+          setAcksByEp((prev) => ({ ...prev, [epId]: list }));
         })
       );
     });
     return () => unsubs.forEach((u) => u());
-  }, [user?.uid, endpoints]);
+  }, [user?.uid, endpointIdsKey]);
 
   const allPolicies = Object.values(policiesByEp)
     .flat()

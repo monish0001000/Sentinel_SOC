@@ -147,9 +147,27 @@ public sealed class NexArchitectureTests : IDisposable
         Assert.Equal("windows", cap.Platform);
         Assert.False(string.IsNullOrWhiteSpace(cap.WindowsEdition));
 
-        var apps = WindowsAppInventoryCollector.DiscoverInstalledApps(50);
+        var apps = WindowsAppInventoryCollector.DiscoverInstalledApps(200);
         Assert.NotEmpty(apps);
+        Assert.Contains(apps, a => a.Launchable && !string.IsNullOrEmpty(a.IconBase64));
         Assert.Contains(apps, a => a.PackageId == "notepad.exe");
+
+        var hash1 = WindowsAppInventoryCollector.ComputeInventoryHash(apps);
+        var hash2 = WindowsAppInventoryCollector.ComputeInventoryHash(apps);
+        Assert.Equal(64, hash1.Length);
+        Assert.Equal(hash1, hash2);
+    }
+
+    [Fact]
+    public void WindowsReleaseUpdater_EvaluatesSemverCleanly()
+    {
+        var manifest = new AgentReleaseManifest { Version = "1.5.0", DownloadUrl = "https://example.com/a.exe", Sha256 = new string('a', 64) };
+        var avail = WindowsReleaseUpdater.EvaluateRelease("1.4.0", manifest);
+        Assert.Equal("update_available", avail.UpdateState);
+        Assert.Equal("1.5.0", avail.AvailableVersion);
+
+        var current = WindowsReleaseUpdater.EvaluateRelease("1.5.0", manifest);
+        Assert.Equal("up_to_date", current.UpdateState);
     }
 
     public void Dispose()
