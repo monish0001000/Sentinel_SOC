@@ -76,6 +76,11 @@ class AgentCoreUnitTest {
         val cfgTg = FirewallPolicy("p2c", "ep1", "configure_telegram", null, "Outbound", "Telegram", "owner", true, future)
         assertTrue(PolicyValidator.validate(cfgTg, "ep1").valid)
 
+        listOf("start_screen_monitor", "stop_screen_monitor", "capture_screenshot_now").forEach { act ->
+            val p = FirewallPolicy("p_$act", "ep1", act, null, "Outbound", "Monitor", "owner", true, future, intervalSeconds = 6)
+            assertTrue("Expected $act valid", PolicyValidator.validate(p, "ep1").valid)
+        }
+
         val blockIp = FirewallPolicy("p3", "ep1", "block_ip", "203.0.113.50", "Outbound", "Block", "owner", true, future)
         val blockRes = PolicyValidator.validate(blockIp, "ep1")
         assertFalse(blockRes.valid)

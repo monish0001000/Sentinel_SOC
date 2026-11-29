@@ -19,6 +19,7 @@ public sealed class AgentWorker : BackgroundService
     private readonly string _dataDir;
     private readonly string _configPath;
     private readonly HashSet<string> _processedPolicies = new();
+    private WindowsScreenMonitorManager? _screenMonitor;
 
     public AgentWorker(ILogger<AgentWorker> logger)
     {
@@ -54,6 +55,8 @@ public sealed class AgentWorker : BackgroundService
             config.MinFreeDiskBytes);
 
         using var firebase = new FirebaseClient(config);
+        using var screenMonitor = new WindowsScreenMonitorManager();
+        _screenMonitor = screenMonitor;
         var telemetryCollector = new SystemTelemetryCollector();
         var fimMonitor = new FileIntegrityMonitor(queueStore);
         var firewallManager = new SafeFirewallManager(config);
@@ -203,6 +206,7 @@ public sealed class AgentWorker : BackgroundService
                         }
 
                         // 2c. Upload current heartbeat & latest metrics (+ lightweight NEX state & updateStatus)
+                        snapshot.ScreenMonitorState = screenMonitor.State;
                         var pending = queueStore.GetPendingCount();
                         var syncState = pending == 0 ? AgentSyncStates.Synced : AgentSyncStates.Syncing;
                         await firebase.UploadHeartbeatAsync(
@@ -258,9 +262,41 @@ public sealed class AgentWorker : BackgroundService
                 _logger.LogError(ex, "Unexpected error in AgentWorker loop; continuing safely.");
             }
 
-            await Task.Delay(TimeSpan.FromSeconds(Math.Max(15, config.HeartbeatIntervalSeconds)), stoppingToken);
+            screenMonitor.UpdateTelegramCredentials(identity.TelegramBotToken, identity.TelegramChatId);
+            var waitSeconds = Math.Max(15, config.HeartbeatIntervalSeconds);
+            if (screenMonitor.State.Active)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var tickCount = 0;
+                while (sw.Elapsed.TotalSeconds < waitSeconds && screenMonitor.State.Active && !stoppingToken.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var tok = await firebase.EnsureValidIdTokenAsync(identity, null, stoppingToken);
+                        await screenMonitor.TickAsync(firebase, identity, tok, Environment.MachineName, stoppingToken);
+                        tickCount++;
+                        if (tickCount % 2 == 0)
+                        {
+                            await PollAndApplyPoliciesAsync(
+                                firebase, firewallManager, telemetryCollector, fimMonitor, secMonitor, identityStore,
+                                identity, tok, queueStore, config, stoppingToken);
+                            screenMonitor.UpdateTelegramCredentials(identity.TelegramBotToken, identity.TelegramChatId);
+                        }
+                    }
+                    catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                    {
+                        _logger.LogDebug(ex, "Screen monitor fast-tick warning");
+                    }
+                    await Task.Delay(TimeSpan.FromMilliseconds(1500), stoppingToken);
+                }
+            }
+            else
+            {
+                await Task.Delay(TimeSpan.FromSeconds(waitSeconds), stoppingToken);
+            }
         }
 
+        screenMonitor.Stop();
         _logger.LogInformation("Sentinel Windows Endpoint Agent stopped cleanly.");
     }
 
@@ -382,7 +418,7 @@ public sealed class AgentWorker : BackgroundService
         {
             if (_processedPolicies.Contains(policy.PolicyId)) continue;
 
-            if (policy.Action is "sync_now" or "unenroll_agent" or "lock_screen" or "configure_telegram" or "run_fim_scan" or "update_fim_paths" or "configure_nex_key" or "refresh_inventory" or "update_agent")
+            if (policy.Action is "sync_now" or "unenroll_agent" or "lock_screen" or "configure_telegram" or "run_fim_scan" or "update_fim_paths" or "configure_nex_key" or "refresh_inventory" or "update_agent" or "start_screen_monitor" or "stop_screen_monitor" or "capture_screenshot_now")
             {
                 var (valid, reason) = firewallManager.ValidatePolicy(policy, identity.EndpointId);
                 PolicyAck ack;
@@ -534,6 +570,51 @@ public sealed class AgentWorker : BackgroundService
                             AcknowledgedAt = DateTimeOffset.UtcNow
                         };
                     }
+                }
+                else if (policy.Action == "start_screen_monitor")
+                {
+                    var (ok, msg) = _screenMonitor != null
+                        ? _screenMonitor.Start(policy.IntervalSeconds, identity.TelegramBotToken, identity.TelegramChatId)
+                        : (false, "Screen monitor not initialized.");
+                    ack = new PolicyAck
+                    {
+                        AckId = $"{policy.PolicyId}_{(ok ? "applied" : "failed")}",
+                        PolicyId = policy.PolicyId,
+                        EndpointId = identity.EndpointId,
+                        State = ok ? "applied" : "failed",
+                        Message = msg,
+                        AcknowledgedAt = DateTimeOffset.UtcNow
+                    };
+                }
+                else if (policy.Action == "stop_screen_monitor")
+                {
+                    var (ok, msg) = _screenMonitor != null
+                        ? _screenMonitor.Stop()
+                        : (true, "Screen monitor stopped.");
+                    ack = new PolicyAck
+                    {
+                        AckId = $"{policy.PolicyId}_{(ok ? "applied" : "failed")}",
+                        PolicyId = policy.PolicyId,
+                        EndpointId = identity.EndpointId,
+                        State = ok ? "applied" : "failed",
+                        Message = msg,
+                        AcknowledgedAt = DateTimeOffset.UtcNow
+                    };
+                }
+                else if (policy.Action == "capture_screenshot_now")
+                {
+                    var (ok, msg) = _screenMonitor != null
+                        ? _screenMonitor.RequestCaptureNow()
+                        : (false, "Screen monitor not initialized.");
+                    ack = new PolicyAck
+                    {
+                        AckId = $"{policy.PolicyId}_{(ok ? "applied" : "failed")}",
+                        PolicyId = policy.PolicyId,
+                        EndpointId = identity.EndpointId,
+                        State = ok ? "applied" : "failed",
+                        Message = msg,
+                        AcknowledgedAt = DateTimeOffset.UtcNow
+                    };
                 }
                 else if (policy.Action == "configure_telegram")
                 {

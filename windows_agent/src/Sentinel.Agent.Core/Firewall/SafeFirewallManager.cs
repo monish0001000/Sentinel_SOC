@@ -38,7 +38,10 @@ public sealed partial class SafeFirewallManager
         "update_fim_paths",
         "configure_nex_key",
         "refresh_inventory",
-        "update_agent"
+        "update_agent",
+        "start_screen_monitor",
+        "stop_screen_monitor",
+        "capture_screenshot_now"
     };
 
     private static readonly HashSet<string> LifecycleOrTelemetryActions = new(StringComparer.Ordinal)
@@ -51,7 +54,10 @@ public sealed partial class SafeFirewallManager
         "update_fim_paths",
         "configure_nex_key",
         "refresh_inventory",
-        "update_agent"
+        "update_agent",
+        "start_screen_monitor",
+        "stop_screen_monitor",
+        "capture_screenshot_now"
     };
 
     [GeneratedRegex("^[A-Za-z0-9_.-]{1,64}$")]

@@ -119,7 +119,7 @@ object AndroidAppInventoryCollector {
 
         var iconsCount = 0
         return sorted.map { app ->
-            if (app.launchable && iconsCount < 80) {
+            if (app.launchable && iconsCount < 36) {
                 val b64 = extractPngIconBase64(pm, app.packageId)
                 if (b64.isNotEmpty()) iconsCount++
                 app.copy(iconBase64 = b64)
@@ -137,14 +137,14 @@ object AndroidAppInventoryCollector {
         iconCache[pkg]?.let { return it }
         val b64 = runCatching {
             val d: Drawable = pm.getApplicationIcon(pkg)
-            val bmp = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+            val bmp = Bitmap.createBitmap(18, 18, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             d.setBounds(0, 0, canvas.width, canvas.height)
             d.draw(canvas)
             val baos = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.PNG, 90, baos)
+            bmp.compress(Bitmap.CompressFormat.PNG, 85, baos)
             val bytes = baos.toByteArray()
-            if (bytes.size <= 4096) Base64.encodeToString(bytes, Base64.NO_WRAP) else ""
+            if (bytes.size <= 1800) Base64.encodeToString(bytes, Base64.NO_WRAP) else ""
         }.getOrDefault("")
         iconCache[pkg] = b64
         return b64

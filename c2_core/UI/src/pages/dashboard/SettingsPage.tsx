@@ -11,16 +11,26 @@ import {
   Clock,
   LogOut,
   Trash2,
+  Send,
+  Eye,
+  EyeOff,
+  ExternalLink,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import { useAuth, AuthPersistenceMode, mapFirebaseAuthError } from "@/context/AuthContext";
+import { useSelectedEndpoint } from "@/context/EndpointContext";
 import {
+  createSafeFirewallPolicy,
   OwnerAiSettingsRecord,
+  OwnerTelegramSettingsRecord,
   saveOwnerAiSettings,
+  saveOwnerTelegramSettings,
+  SENTINEL_TELEGRAM_CHAT_URL,
   subscribeOwnerAiSettings,
+  subscribeOwnerTelegramSettings,
 } from "@/lib/sentinelFirebaseRepo";
 import { useToast } from "@/hooks/use-toast";
 
@@ -56,9 +66,21 @@ const SettingsPage = () => {
   const [savingAi, setSavingAi] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
 
+  // Centralized Owner-Only Telegram Integration (/users/{uid}/settings/telegram)
+  const { endpoints } = useSelectedEndpoint();
+  const [tgBotToken, setTgBotToken] = useState("");
+  const [tgChatId, setTgChatId] = useState("");
+  const [tgIntervalSec, setTgIntervalSec] = useState("5");
+  const [tgCaptureOnUnlock, setTgCaptureOnUnlock] = useState(true);
+  const [showTgToken, setShowTgToken] = useState(false);
+  const [savedTgConfig, setSavedTgConfig] = useState<OwnerTelegramSettingsRecord | null>(null);
+  const [testingTg, setTestingTg] = useState(false);
+  const [savingTg, setSavingTg] = useState(false);
+  const [tgTestResult, setTgTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
+
   useEffect(() => {
     if (!isFirebaseConfigured || !user?.uid) return;
-    return subscribeOwnerAiSettings(user.uid, (cfg) => {
+    const u1 = subscribeOwnerAiSettings(user.uid, (cfg) => {
       setSavedAiConfig(cfg);
       if (cfg) {
         setAiProvider(cfg.provider);
@@ -67,6 +89,19 @@ const SettingsPage = () => {
         setCustomBaseUrl(cfg.customBaseUrl || "");
       }
     });
+    const u2 = subscribeOwnerTelegramSettings(user.uid, (cfg) => {
+      setSavedTgConfig(cfg);
+      if (cfg) {
+        setTgBotToken(cfg.botToken);
+        setTgChatId(cfg.chatId);
+        setTgCaptureOnUnlock(cfg.captureOnUnlock);
+        setTgIntervalSec(String(cfg.screenshotIntervalSeconds || 5));
+      }
+    });
+    return () => {
+      u1();
+      u2();
+    };
   }, [user?.uid]);
 
   const handlePasswordChange = async (e: React.FormEvent) => {
@@ -438,6 +473,246 @@ const SettingsPage = () => {
             <Button type="button" variant="ghost" onClick={handleClearAi} disabled={savingAi} className="gap-1.5 text-destructive">
               <Trash2 className="w-3.5 h-3.5" />
               Remove Key
+            </Button>
+          )}
+        </div>
+      </motion.div>
+
+      {/* Integrations — Centralized Telegram Bot (Configure Once) */}
+      <motion.div
+        id="telegram"
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ delay: 0.12 }}
+        className="cyber-border bg-card/80 backdrop-blur-sm rounded-xl p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <Send className="w-5 h-5 text-primary" />
+            <div>
+              <h2 className="text-lg font-semibold text-foreground">
+                Integrations · Telegram (Configure Once)
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Shared securely across all authorized endpoints for Screen Monitoring screenshots and post-lock unlock alerts. Never exposed publicly.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            {savedTgConfig?.botToken && savedTgConfig?.chatId ? (
+              <span className="text-xs font-mono px-2.5 py-1 rounded-full bg-success/15 text-success border border-success/30">
+                Configured (Chat ••••{savedTgConfig.chatId.slice(-4)})
+              </span>
+            ) : (
+              <span className="text-xs font-mono px-2.5 py-1 rounded-full bg-warning/15 text-warning border border-warning/30">
+                Not Configured
+              </span>
+            )}
+            <a
+              href={SENTINEL_TELEGRAM_CHAT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+            >
+              Open Bot <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="space-y-1.5 sm:col-span-1">
+            <Label htmlFor="settings-tg-token">Bot Token</Label>
+            <div className="relative">
+              <KeyRound className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                id="settings-tg-token"
+                type={showTgToken ? "text" : "password"}
+                value={tgBotToken}
+                onChange={(e) => setTgBotToken(e.target.value)}
+                placeholder="123456:ABC-DEF..."
+                className="pl-9 pr-9 font-mono text-xs"
+              />
+              <button
+                type="button"
+                onClick={() => setShowTgToken((v) => !v)}
+                aria-label={showTgToken ? "Hide token" : "Show token"}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              >
+                {showTgToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="settings-tg-chat">Chat ID</Label>
+            <Input
+              id="settings-tg-chat"
+              value={tgChatId}
+              onChange={(e) => setTgChatId(e.target.value)}
+              placeholder="Numeric Telegram Chat ID"
+              className="font-mono text-xs"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="settings-tg-interval">Default Screenshot Interval (sec)</Label>
+            <Input
+              id="settings-tg-interval"
+              type="number"
+              min={3}
+              max={300}
+              value={tgIntervalSec}
+              onChange={(e) => setTgIntervalSec(e.target.value)}
+              className="font-mono text-xs"
+            />
+          </div>
+        </div>
+
+        <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={tgCaptureOnUnlock}
+            onChange={(e) => setTgCaptureOnUnlock(e.target.checked)}
+            className="rounded border-border"
+          />
+          Include post-lock unlock alerts (3 photos on device unlock after admin lock)
+        </label>
+
+        {tgTestResult && (
+          <div
+            className={`flex items-center gap-2 p-3 rounded-lg text-xs border ${
+              tgTestResult.ok
+                ? "bg-success/10 border-success/30 text-success"
+                : "bg-destructive/10 border-destructive/30 text-destructive"
+            }`}
+          >
+            {tgTestResult.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
+            <span className="break-all">{tgTestResult.msg}</span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={testingTg}
+            onClick={async () => {
+              const tok = tgBotToken.trim();
+              const cid = tgChatId.trim();
+              if (!tok) {
+                setTgTestResult({ ok: false, msg: "Enter your Telegram Bot Token first." });
+                return;
+              }
+              setTestingTg(true);
+              setTgTestResult(null);
+              try {
+                const meRes = await fetch(`https://api.telegram.org/bot${encodeURIComponent(tok)}/getMe`);
+                const meJson = await meRes.json();
+                if (!meRes.ok || !meJson?.ok) {
+                  setTgTestResult({ ok: false, msg: meJson?.description || `Telegram HTTP ${meRes.status}` });
+                  return;
+                }
+                const botUser = meJson.result?.username ? `@${meJson.result.username}` : "Bot";
+                if (cid) {
+                  const sendRes = await fetch(`https://api.telegram.org/bot${encodeURIComponent(tok)}/sendMessage`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      chat_id: cid,
+                      text: "Sentinel SOC Integration Test: Telegram connection verified for Screen Monitoring & Security Alerts.",
+                    }),
+                  });
+                  const sendJson = await sendRes.json();
+                  if (!sendRes.ok || !sendJson?.ok) {
+                    setTgTestResult({ ok: false, msg: `${botUser} verified, but test message failed: ${sendJson?.description || sendRes.status}` });
+                    return;
+                  }
+                  setTgTestResult({ ok: true, msg: `Verified ${botUser} and delivered test message to chat ${cid}.` });
+                } else {
+                  setTgTestResult({ ok: true, msg: `Verified bot ${botUser}. Enter Chat ID to test delivery.` });
+                }
+              } catch (err) {
+                setTgTestResult({ ok: false, msg: err instanceof Error ? err.message : "Network error" });
+              } finally {
+                setTestingTg(false);
+              }
+            }}
+          >
+            {testingTg ? "Testing..." : "Test Connection & Send Message"}
+          </Button>
+
+          <Button
+            type="button"
+            disabled={savingTg || !isFirebaseConfigured}
+            onClick={async () => {
+              if (!user?.uid) return;
+              const tok = tgBotToken.trim();
+              const cid = tgChatId.trim();
+              if (!tok || !cid) {
+                toast({ title: "Incomplete Telegram Configuration", description: "Both Bot Token and Chat ID are required.", variant: "destructive" });
+                return;
+              }
+              setSavingTg(true);
+              try {
+                const interval = Math.max(3, Math.min(300, Number(tgIntervalSec) || 5));
+                await saveOwnerTelegramSettings(user.uid, {
+                  botToken: tok,
+                  chatId: cid,
+                  captureOnUnlock: tgCaptureOnUnlock,
+                  photoCount: 3,
+                  screenshotIntervalSeconds: interval,
+                });
+                let synced = 0;
+                for (const ep of endpoints.filter((e) => !e.revoked)) {
+                  await createSafeFirewallPolicy({
+                    ownerUid: user.uid,
+                    endpointId: ep.endpointId,
+                    action: "configure_telegram",
+                    reason: "Sync centralized Telegram integration credentials",
+                    ttlMinutes: 30,
+                    captureUnlockPhotos: tgCaptureOnUnlock,
+                    photoCount: 3,
+                    telegramBotToken: tok,
+                    telegramChatId: cid,
+                  });
+                  synced++;
+                }
+                toast({
+                  title: "Telegram Integration Saved",
+                  description: `Stored privately once and synced to ${synced} active endpoint(s).`,
+                });
+              } catch (err) {
+                toast({ title: "Save failed", description: err instanceof Error ? err.message : "Error", variant: "destructive" });
+              } finally {
+                setSavingTg(false);
+              }
+            }}
+          >
+            {savingTg ? "Saving..." : "Save & Sync to Endpoints"}
+          </Button>
+
+          {savedTgConfig?.botToken && (
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={savingTg}
+              className="gap-1.5 text-destructive"
+              onClick={async () => {
+                if (!user?.uid) return;
+                setSavingTg(true);
+                try {
+                  await saveOwnerTelegramSettings(user.uid, null);
+                  setTgBotToken("");
+                  setTgChatId("");
+                  setTgTestResult(null);
+                  toast({ title: "Telegram Integration Cleared", description: "Removed from private owner settings." });
+                } finally {
+                  setSavingTg(false);
+                }
+              }}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Remove Integration
             </Button>
           )}
         </div>

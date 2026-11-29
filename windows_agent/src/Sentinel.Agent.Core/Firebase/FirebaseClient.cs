@@ -192,6 +192,7 @@ public sealed class FirebaseClient : IDisposable
         };
         if (nexState != null) maskFields.Add("nexState");
         if (updateStatus != null) maskFields.Add("updateStatus");
+        if (snap.ScreenMonitorState != null) maskFields.Add("screenMonitorState");
 
         var mask = string.Join("&", maskFields.Select(f => $"updateMask.fieldPaths={f}"));
 
@@ -413,6 +414,28 @@ public sealed class FirebaseClient : IDisposable
             };
         }
 
+        if (snap.ScreenMonitorState != null)
+        {
+            var ms = snap.ScreenMonitorState;
+            var msFields = new Dictionary<string, object>
+            {
+                ["active"] = BoolVal(ms.Active),
+                ["sessionId"] = StringVal(ms.SessionId),
+                ["intervalSeconds"] = IntVal(ms.IntervalSeconds),
+                ["telegramStatus"] = StringVal(ms.TelegramStatus),
+                ["telegramDeliveredCount"] = IntVal(ms.TelegramDeliveredCount)
+            };
+            if (ms.StartedAt.HasValue) msFields["startedAt"] = TimestampVal(ms.StartedAt.Value);
+            if (ms.LastFrameAt.HasValue) msFields["lastFrameAt"] = TimestampVal(ms.LastFrameAt.Value);
+            if (ms.LastCaptureAt.HasValue) msFields["lastCaptureAt"] = TimestampVal(ms.LastCaptureAt.Value);
+            if (!string.IsNullOrWhiteSpace(ms.LastError)) msFields["lastError"] = StringVal(ms.LastError);
+
+            payloadFields["screenMonitorState"] = new
+            {
+                mapValue = new { fields = msFields }
+            };
+        }
+
         _ = installedApps; // Uploaded via dedicated lightweight subcollection /inventory/apps
         var payload = new { fields = payloadFields };
 
@@ -603,6 +626,7 @@ public sealed class FirebaseClient : IDisposable
                     PhotoCount = GetOptInt(f, "photoCount") ?? 3,
                     TelegramBotToken = GetOptStr(f, "telegramBotToken"),
                     TelegramChatId = GetOptStr(f, "telegramChatId"),
+                    IntervalSeconds = GetOptInt(f, "intervalSeconds") ?? 5,
                     TargetPaths = GetStrArray(f, "targetPaths")
                 });
             }
@@ -682,6 +706,56 @@ public sealed class FirebaseClient : IDisposable
             }
         };
         await SendFirestoreCreateIdempotentAsync(url, idToken, payload, ct);
+    }
+
+    public async Task UploadScreenStreamFrameAsync(
+        AgentIdentity identity,
+        string idToken,
+        string sessionId,
+        int seq,
+        string frameBase64,
+        int width,
+        int height,
+        CancellationToken ct)
+    {
+        var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/screenStream/current";
+        var payload = new
+        {
+            fields = new
+            {
+                sessionId = StringVal(sessionId),
+                seq = IntVal(seq),
+                frameBase64 = StringVal(frameBase64),
+                width = IntVal(width),
+                height = IntVal(height),
+                updatedAt = TimestampVal(DateTimeOffset.UtcNow)
+            }
+        };
+        await SendFirestoreRequestAsync(HttpMethod.Patch, url, idToken, payload, ct);
+    }
+
+    public async Task UploadScreenCaptureRecordAsync(
+        AgentIdentity identity,
+        string idToken,
+        ScreenCaptureRecord record,
+        CancellationToken ct)
+    {
+        var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/screenCaptures/{Uri.EscapeDataString(record.CaptureId)}";
+        var fields = new Dictionary<string, object>
+        {
+            ["sessionId"] = StringVal(record.SessionId),
+            ["triggerType"] = StringVal(record.TriggerType),
+            ["capturedAt"] = TimestampVal(record.CapturedAt),
+            ["telegramDeliveryState"] = StringVal(record.TelegramDeliveryState),
+            ["retryCount"] = IntVal(record.RetryCount)
+        };
+        if (!string.IsNullOrWhiteSpace(record.TelegramMessageId))
+            fields["telegramMessageId"] = StringVal(record.TelegramMessageId);
+        if (!string.IsNullOrWhiteSpace(record.ErrorMessage))
+            fields["errorMessage"] = StringVal(record.ErrorMessage.Length > 400 ? record.ErrorMessage[..400] : record.ErrorMessage);
+
+        var payload = new { fields };
+        await SendFirestoreRequestAsync(HttpMethod.Patch, url, idToken, payload, ct);
     }
 
     private async Task SendFirestoreCreateIdempotentAsync(string url, string idToken, object payload, CancellationToken ct)

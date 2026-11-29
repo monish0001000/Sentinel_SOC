@@ -122,14 +122,16 @@ class FirebaseRestClient(private val config: AgentConfig) {
         idToken: String,
         snap: SystemTelemetrySnapshot,
         pendingQueueCount: Int,
-        syncState: String
+        syncState: String,
+        screenMonitorState: com.sentinelsoc.agent.model.ScreenMonitorState? = null
     ) {
-        val fields = listOf(
+        val fields = mutableListOf(
             "hostname", "osVersion", "osBuild", "agentVersion", "lastSeenAt",
             "uptimeSeconds", "status", "healthState", "syncState",
             "pendingQueueCount", "latestMetrics", "activeConnections", "firewallEnabled", "agentIntegrityHash", "deviceSensors",
             "processTree", "fimSummary"
         )
+        if (screenMonitorState != null) fields.add("screenMonitorState")
         val mask = fields.joinToString("&") { "updateMask.fieldPaths=$it" }
         val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}?$mask"
 
@@ -229,27 +231,40 @@ class FirebaseRestClient(private val config: AgentConfig) {
             .put("firewallProfilesSummary", strVal(snap.firewallProfilesSummary))
             .put("hostIsolated", boolVal(snap.hostIsolated))
 
-        val payload = JSONObject().put(
-            "fields",
-            JSONObject()
-                .put("hostname", strVal(snap.hostname))
-                .put("osVersion", strVal(snap.osVersion))
-                .put("osBuild", strVal(snap.osBuild))
-                .put("agentVersion", strVal(snap.agentVersion))
-                .put("agentIntegrityHash", strVal(snap.agentIntegrityHash))
-                .put("lastSeenAt", tsVal(snap.capturedAtIso))
-                .put("uptimeSeconds", intVal(snap.uptimeSeconds))
-                .put("status", strVal("online"))
-                .put("healthState", strVal("online"))
-                .put("syncState", strVal(syncState))
-                .put("pendingQueueCount", intVal(pendingQueueCount.toLong()))
-                .put("firewallEnabled", boolVal(snap.firewallEnabled))
-                .put("deviceSensors", JSONObject().put("mapValue", JSONObject().put("fields", sensorsFields)))
-                .put("processTree", JSONObject().put("arrayValue", JSONObject().put("values", processValues)))
-                .put("fimSummary", JSONObject().put("mapValue", JSONObject().put("fields", fimFields)))
-                .put("activeConnections", JSONObject().put("arrayValue", JSONObject().put("values", connValues)))
-                .put("latestMetrics", JSONObject().put("mapValue", JSONObject().put("fields", metricsFields)))
-        )
+        val rootFields = JSONObject()
+            .put("hostname", strVal(snap.hostname))
+            .put("osVersion", strVal(snap.osVersion))
+            .put("osBuild", strVal(snap.osBuild))
+            .put("agentVersion", strVal(snap.agentVersion))
+            .put("agentIntegrityHash", strVal(snap.agentIntegrityHash))
+            .put("lastSeenAt", tsVal(snap.capturedAtIso))
+            .put("uptimeSeconds", intVal(snap.uptimeSeconds))
+            .put("status", strVal("online"))
+            .put("healthState", strVal("online"))
+            .put("syncState", strVal(syncState))
+            .put("pendingQueueCount", intVal(pendingQueueCount.toLong()))
+            .put("firewallEnabled", boolVal(snap.firewallEnabled))
+            .put("deviceSensors", JSONObject().put("mapValue", JSONObject().put("fields", sensorsFields)))
+            .put("processTree", JSONObject().put("arrayValue", JSONObject().put("values", processValues)))
+            .put("fimSummary", JSONObject().put("mapValue", JSONObject().put("fields", fimFields)))
+            .put("activeConnections", JSONObject().put("arrayValue", JSONObject().put("values", connValues)))
+            .put("latestMetrics", JSONObject().put("mapValue", JSONObject().put("fields", metricsFields)))
+
+        if (screenMonitorState != null) {
+            val monFields = JSONObject()
+                .put("active", boolVal(screenMonitorState.active))
+                .put("sessionId", strVal(screenMonitorState.sessionId))
+                .put("intervalSeconds", intVal(screenMonitorState.intervalSeconds.toLong()))
+                .put("telegramStatus", strVal(screenMonitorState.telegramStatus))
+                .put("telegramDeliveredCount", intVal(screenMonitorState.telegramDeliveredCount.toLong()))
+            screenMonitorState.startedAtIso?.let { monFields.put("startedAt", tsVal(it)) }
+            screenMonitorState.lastFrameAtIso?.let { monFields.put("lastFrameAt", tsVal(it)) }
+            screenMonitorState.lastCaptureAtIso?.let { monFields.put("lastCaptureAt", tsVal(it)) }
+            screenMonitorState.lastError?.takeIf { it.isNotBlank() }?.let { monFields.put("lastError", strVal(it)) }
+            rootFields.put("screenMonitorState", JSONObject().put("mapValue", JSONObject().put("fields", monFields)))
+        }
+
+        val payload = JSONObject().put("fields", rootFields)
 
         sendJsonRequest("PATCH", url, idToken, payload)
     }
@@ -335,6 +350,7 @@ class FirebaseRestClient(private val config: AgentConfig) {
                     photoCount = f.optJSONObject("photoCount")?.optString("integerValue")?.toIntOrNull() ?: 3,
                     telegramBotToken = getOptStr(f, "telegramBotToken"),
                     telegramChatId = getOptStr(f, "telegramChatId"),
+                    intervalSeconds = f.optJSONObject("intervalSeconds")?.optString("integerValue")?.toIntOrNull() ?: 5,
                     ruleName = getOptStr(f, "ruleName"),
                     targetPaths = getStrArray(f, "targetPaths")
                 )
@@ -520,6 +536,46 @@ class FirebaseRestClient(private val config: AgentConfig) {
         return (0 until arr.length()).mapNotNull { idx ->
             arr.optJSONObject(idx)?.optString("stringValue")?.takeIf { it.isNotBlank() }
         }
+    }
+
+    fun uploadScreenStreamFrame(
+        identity: AgentIdentity,
+        idToken: String,
+        sessionId: String,
+        seq: Int,
+        frameBase64: String,
+        width: Int,
+        height: Int
+    ) {
+        val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}/screenStream/current"
+        val payload = JSONObject().put(
+            "fields",
+            JSONObject()
+                .put("sessionId", strVal(sessionId))
+                .put("seq", intVal(seq.toLong()))
+                .put("frameBase64", strVal(frameBase64))
+                .put("width", intVal(width.toLong()))
+                .put("height", intVal(height.toLong()))
+                .put("updatedAt", tsVal(Instant.now().toString()))
+        )
+        sendJsonRequest("PATCH", url, idToken, payload)
+    }
+
+    fun uploadScreenCaptureRecord(
+        identity: AgentIdentity,
+        idToken: String,
+        record: com.sentinelsoc.agent.model.ScreenCaptureRecord
+    ) {
+        val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}/screenCaptures/${record.captureId}"
+        val fields = JSONObject()
+            .put("sessionId", strVal(record.sessionId))
+            .put("triggerType", strVal(record.triggerType))
+            .put("capturedAt", tsVal(record.capturedAtIso))
+            .put("telegramDeliveryState", strVal(record.telegramDeliveryState))
+            .put("retryCount", intVal(record.retryCount.toLong()))
+        record.telegramMessageId?.takeIf { it.isNotBlank() }?.let { fields.put("telegramMessageId", strVal(it)) }
+        record.errorMessage?.takeIf { it.isNotBlank() }?.let { fields.put("errorMessage", strVal(it.take(400))) }
+        sendJsonRequest("PATCH", url, idToken, JSONObject().put("fields", fields))
     }
 
     private fun sendIdempotentCreate(url: String, idToken: String, payload: JSONObject) {

@@ -173,6 +173,82 @@ public static class LockWorkstationHelper
         }
     }
 
+    public static (bool Success, int ProcessId, string Message) StartInteractiveProcess(
+        string executablePath,
+        string arguments,
+        string? interactiveDirectory = null)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
+            return (false, 0, $"Interactive executable not found: {executablePath}");
+
+        IntPtr userToken = IntPtr.Zero;
+        IntPtr primaryToken = IntPtr.Zero;
+        IntPtr env = IntPtr.Zero;
+        bool hasEnv = false;
+
+        try
+        {
+            uint sessionId = WTSGetActiveConsoleSessionId();
+            if (sessionId == 0xFFFFFFFF)
+                return (false, 0, "No active interactive console session.");
+
+            if (!WTSQueryUserToken(sessionId, out userToken))
+                return (false, 0, $"WTSQueryUserToken failed (Win32 {Marshal.GetLastWin32Error()}).");
+
+            if (!DuplicateTokenEx(userToken, 0x02000000, IntPtr.Zero, 2, 1, out primaryToken))
+                return (false, 0, $"DuplicateTokenEx failed (Win32 {Marshal.GetLastWin32Error()}).");
+
+            if (!string.IsNullOrWhiteSpace(interactiveDirectory))
+            {
+                using var id = new WindowsIdentity(primaryToken);
+                EnsureInteractiveDirectoryAcl(interactiveDirectory, id.User);
+            }
+
+            hasEnv = CreateEnvironmentBlock(out env, primaryToken, false);
+            uint flags = 0x08000000 | (hasEnv ? 0x00000400u : 0u); // CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
+
+            var si = new STARTUPINFO
+            {
+                cb = Marshal.SizeOf<STARTUPINFO>(),
+                lpDesktop = @"winsta0\default"
+            };
+            var cmd = string.IsNullOrWhiteSpace(arguments)
+                ? $"\"{executablePath}\""
+                : $"\"{executablePath}\" {arguments}";
+
+            if (!CreateProcessAsUser(
+                primaryToken,
+                null,
+                cmd,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                false,
+                flags,
+                hasEnv ? env : IntPtr.Zero,
+                Path.GetDirectoryName(executablePath) ?? Environment.SystemDirectory,
+                ref si,
+                out var pi))
+            {
+                return (false, 0, $"CreateProcessAsUser failed (Win32 {Marshal.GetLastWin32Error()}).");
+            }
+
+            int pid = pi.dwProcessId;
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            return (true, pid, $"Started interactive worker PID {pid} in session {sessionId}.");
+        }
+        catch (Exception ex)
+        {
+            return (false, 0, $"StartInteractiveProcess failed: {ex.Message}");
+        }
+        finally
+        {
+            if (hasEnv && env != IntPtr.Zero) DestroyEnvironmentBlock(env);
+            if (primaryToken != IntPtr.Zero) CloseHandle(primaryToken);
+            if (userToken != IntPtr.Zero) CloseHandle(userToken);
+        }
+    }
+
     private static void EnsureInteractiveDirectoryAcl(string path, SecurityIdentifier? userSid)
     {
         Directory.CreateDirectory(path);

@@ -107,7 +107,7 @@ service cloud.firestore {
               'networkInterfaces', 'activeConnections', 'firewallEnabled',
               'agentIntegrityHash', 'deviceSensors',
               'processTree', 'fimSummary', 'loginEvents',
-              'installedApps', 'nexState', 'updateStatus'
+              'installedApps', 'nexState', 'updateStatus', 'screenMonitorState'
             ])
             && request.resource.data.lastSeenAt is timestamp);
 
@@ -159,7 +159,8 @@ service cloud.firestore {
               'isolate_host', 'unisolate_host',
               'query_status', 'sync_now', 'unenroll_agent', 'lock_screen',
               'configure_telegram', 'run_fim_scan', 'update_fim_paths', 'configure_nex_key',
-              'refresh_inventory', 'update_agent'
+              'refresh_inventory', 'update_agent',
+              'start_screen_monitor', 'stop_screen_monitor', 'capture_screenshot_now'
             ]
             && request.resource.data.createdBy == uid
             && request.resource.data.expiresAt is timestamp
@@ -184,6 +185,24 @@ service cloud.firestore {
           allow create, update: if isEnrolledAgent(uid, endpointId)
             && request.resource.data.endpointId == endpointId
             && request.resource.data.updatedAt is timestamp;
+          allow delete: if isOwner(uid);
+        }
+
+        // Private Live Screen Stream frame (owner-only read, enrolled agent write)
+        match /screenStream/{docId} {
+          allow read: if isOwner(uid);
+          allow create, update: if isEnrolledAgent(uid, endpointId)
+            && request.resource.data.endpointId == endpointId
+            && request.resource.data.updatedAt is timestamp;
+          allow delete: if isOwner(uid);
+        }
+
+        // Screen Monitoring capture & Telegram delivery audit records (owner-only read)
+        match /screenCaptures/{captureId} {
+          allow read: if isOwner(uid);
+          allow create, update: if isEnrolledAgent(uid, endpointId)
+            && request.resource.data.endpointId == endpointId
+            && request.resource.data.capturedAt is timestamp;
           allow delete: if isOwner(uid);
         }
 

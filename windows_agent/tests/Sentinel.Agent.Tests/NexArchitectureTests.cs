@@ -170,6 +170,55 @@ public sealed class NexArchitectureTests : IDisposable
         Assert.Equal("up_to_date", current.UpdateState);
     }
 
+    [Fact]
+    public void SafeFirewallManager_AllowsScreenMonitoringLifecycleActions()
+    {
+        var cfg = new Sentinel.Agent.Core.Models.AgentConfig { EnableRemoteFirewallControl = false };
+        var mgr = new Sentinel.Agent.Core.Firewall.SafeFirewallManager(cfg);
+
+        foreach (var action in new[] { "start_screen_monitor", "stop_screen_monitor", "capture_screenshot_now" })
+        {
+            var policy = new Sentinel.Agent.Core.Models.FirewallPolicy
+            {
+                PolicyId = $"pol_{action}",
+                TargetEndpointId = "ep_win_1",
+                Action = action,
+                Approved = true,
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+                IntervalSeconds = 7
+            };
+            var (valid, reason) = mgr.ValidatePolicy(policy, "ep_win_1");
+            Assert.True(valid, $"Expected {action} to be valid, got: {reason}");
+        }
+    }
+
+    [Fact]
+    public void WindowsScreenMonitorManager_TransitionsStartCaptureStopCleanly()
+    {
+        var monDir = Path.Combine(_tempDir, "screen_mon_test");
+        using var mon = new WindowsScreenMonitorManager(customJobDir: monDir);
+
+        var (idleCaptureOk, _) = mon.RequestCaptureNow();
+        Assert.False(idleCaptureOk);
+
+        var (startOk, _) = mon.Start(1, "bot_tok", "12345"); // clamped to min 3s
+        Assert.True(startOk);
+        Assert.True(mon.State.Active);
+        Assert.Equal(3, mon.State.IntervalSeconds);
+        Assert.Equal("ready", mon.State.TelegramStatus);
+        Assert.False(string.IsNullOrWhiteSpace(mon.State.SessionId));
+
+        var (capOk, _) = mon.RequestCaptureNow();
+        Assert.True(capOk);
+        Assert.True(File.Exists(Path.Combine(monDir, "capture_now.flag")));
+
+        var (stopOk, _) = mon.Stop();
+        Assert.True(stopOk);
+        Assert.False(mon.State.Active);
+        Assert.Equal("stopped", mon.State.TelegramStatus);
+        Assert.True(File.Exists(Path.Combine(monDir, "stop.flag")));
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();

@@ -135,6 +135,18 @@ async function main() {
 
   const agentReleaseRead = await req("GET", "/releases/windows", agentJwt);
   assertStatus("Enrolled agent reads /releases/windows manifest", agentReleaseRead, [200]);
+
+  const agentStreamWrite = await req("PATCH", "/users/owner-1/endpoints/ep-1/screenStream/current", agentJwt, {
+    fields: {
+      endpointId: { stringValue: "ep-1" },
+      updatedAt: { timestampValue: new Date().toISOString() },
+      frameBase64: { stringValue: "ZmFrZQ==" },
+    },
+  });
+  assertStatus("Enrolled agent writes private screenStream/current", agentStreamWrite, [200]);
+
+  const otherStreamRead = await req("GET", "/users/owner-1/endpoints/ep-1/screenStream/current", otherJwt);
+  assertStatus("Cross-tenant owner blocked from screenStream/current", otherStreamRead, [403]);
 }
 
 main().catch((err) => {

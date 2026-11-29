@@ -97,6 +97,7 @@ public sealed class SystemTelemetrySnapshot
     public List<ProcessNodeSummary> ProcessTree { get; set; } = new();
     public List<LoginEventSummary> LoginEvents { get; set; } = new();
     public FimSummary? FimSummary { get; set; }
+    public ScreenMonitorState? ScreenMonitorState { get; set; }
 }
 
 public sealed class ProcessNodeSummary
@@ -203,7 +204,33 @@ public sealed class FirewallPolicy
     public int PhotoCount { get; set; } = 3;
     public string? TelegramBotToken { get; set; }
     public string? TelegramChatId { get; set; }
+    public int IntervalSeconds { get; set; } = 5;
     public List<string> TargetPaths { get; set; } = new();
+}
+
+public sealed class ScreenMonitorState
+{
+    public bool Active { get; set; }
+    public string SessionId { get; set; } = string.Empty;
+    public int IntervalSeconds { get; set; } = 5;
+    public DateTimeOffset? StartedAt { get; set; }
+    public DateTimeOffset? LastFrameAt { get; set; }
+    public DateTimeOffset? LastCaptureAt { get; set; }
+    public string TelegramStatus { get; set; } = "unconfigured";
+    public int TelegramDeliveredCount { get; set; }
+    public string? LastError { get; set; }
+}
+
+public sealed class ScreenCaptureRecord
+{
+    public string CaptureId { get; set; } = string.Empty;
+    public string SessionId { get; set; } = string.Empty;
+    public string TriggerType { get; set; } = "periodic"; // periodic | on_demand
+    public DateTimeOffset CapturedAt { get; set; }
+    public string TelegramDeliveryState { get; set; } = "pending"; // pending | delivering | retrying | delivered | failed | unconfigured
+    public string? TelegramMessageId { get; set; }
+    public int RetryCount { get; set; }
+    public string? ErrorMessage { get; set; }
 }
 
 public sealed class PolicyAck

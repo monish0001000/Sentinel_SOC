@@ -471,6 +471,17 @@ const NodesPage = () => {
                     </Button>
                     <Button
                       size="sm"
+                      variant="secondary"
+                      className="h-7 text-xs font-bold gap-1"
+                      onClick={() => {
+                        selectEndpoint(ep.endpointId);
+                        navigate(`/dashboard/endpoints/${ep.endpointId}/monitor`);
+                      }}
+                    >
+                      MONITOR
+                    </Button>
+                    <Button
+                      size="sm"
                       variant="outline"
                       className="h-7 text-xs gap-1"
                       disabled={Boolean(busyAction) || Boolean(ep.revoked)}

@@ -13,7 +13,12 @@ import {
   updateDoc,
 } from "firebase/firestore";
 import { db } from "./firebase";
-import { createSafeFirewallPolicy, EndpointRecord, NexInstalledAppRecord } from "./sentinelFirebaseRepo";
+import {
+  createSafeFirewallPolicy,
+  EndpointRecord,
+  NexInstalledAppRecord,
+  OwnerTelegramSettingsRecord,
+} from "./sentinelFirebaseRepo";
 
 export type NexMode = "normal" | "protected";
 export type NexPlatform = "windows" | "android" | "all";
@@ -658,5 +663,149 @@ export async function publishReleaseManifest(
     action: `release_published_${manifest.platform}`,
     reason: `Published ${manifest.platform} v${manifest.version} (build ${manifest.buildNumber}, sha256=${manifest.sha256.slice(0, 12)}…)`,
     createdAt: serverTimestamp(),
+  });
+}
+
+export interface ScreenStreamFrameRecord {
+  endpointId: string;
+  sessionId: string;
+  seq: number;
+  frameBase64: string;
+  width: number;
+  height: number;
+  updatedAt: Date;
+}
+
+export interface ScreenCaptureRecord {
+  id: string;
+  endpointId: string;
+  sessionId: string;
+  triggerType: "periodic" | "on_demand" | string;
+  capturedAt: Date;
+  telegramDeliveryState:
+    | "pending"
+    | "delivering"
+    | "delivered"
+    | "retrying"
+    | "failed"
+    | "unconfigured"
+    | string;
+  retryCount: number;
+  telegramMessageId?: string;
+  errorMessage?: string;
+  deliveredAt?: Date | null;
+}
+
+export function subscribeEndpointScreenStream(
+  ownerUid: string,
+  endpointId: string,
+  onUpdate: (frame: ScreenStreamFrameRecord | null) => void
+): Unsubscribe {
+  if (!db || !endpointId) {
+    onUpdate(null);
+    return () => {};
+  }
+  const ref = doc(db, "users", ownerUid, "endpoints", endpointId, "screenStream", "current");
+  return onSnapshot(ref, (snap) => {
+    if (!snap.exists()) {
+      onUpdate(null);
+      return;
+    }
+    const d = snap.data();
+    if (!d.frameBase64) {
+      onUpdate(null);
+      return;
+    }
+    onUpdate({
+      endpointId: String(d.endpointId || endpointId),
+      sessionId: String(d.sessionId || ""),
+      seq: Number(d.seq || 0),
+      frameBase64: String(d.frameBase64 || ""),
+      width: Number(d.width || 0),
+      height: Number(d.height || 0),
+      updatedAt: d.updatedAt?.toDate ? d.updatedAt.toDate() : new Date(),
+    });
+  });
+}
+
+export function subscribeEndpointScreenCaptures(
+  ownerUid: string,
+  endpointId: string,
+  onUpdate: (captures: ScreenCaptureRecord[]) => void
+): Unsubscribe {
+  if (!db || !endpointId) {
+    onUpdate([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, "users", ownerUid, "endpoints", endpointId, "screenCaptures"),
+    orderBy("capturedAt", "desc"),
+    limit(25)
+  );
+  return onSnapshot(q, (snap) => {
+    const list: ScreenCaptureRecord[] = snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        id: docSnap.id,
+        endpointId: String(d.endpointId || endpointId),
+        sessionId: String(d.sessionId || ""),
+        triggerType: String(d.triggerType || "periodic"),
+        capturedAt: d.capturedAt?.toDate ? d.capturedAt.toDate() : new Date(),
+        telegramDeliveryState: String(d.telegramDeliveryState || "pending"),
+        retryCount: Number(d.retryCount || 0),
+        telegramMessageId: d.telegramMessageId ? String(d.telegramMessageId) : undefined,
+        errorMessage: d.errorMessage ? String(d.errorMessage) : undefined,
+        deliveredAt: d.deliveredAt?.toDate ? d.deliveredAt.toDate() : null,
+      };
+    });
+    onUpdate(list);
+  });
+}
+
+export async function startScreenMonitorSession(params: {
+  ownerUid: string;
+  endpointId: string;
+  intervalSeconds: number;
+  telegramConfig: OwnerTelegramSettingsRecord | null;
+}): Promise<string> {
+  const safeInterval = Math.max(3, Math.min(300, Math.round(params.intervalSeconds || 5)));
+  return createSafeFirewallPolicy({
+    ownerUid: params.ownerUid,
+    endpointId: params.endpointId,
+    action: "start_screen_monitor",
+    intervalSeconds: safeInterval,
+    telegramBotToken: params.telegramConfig?.botToken?.trim() || undefined,
+    telegramChatId: params.telegramConfig?.chatId?.trim() || undefined,
+    reason: `Started live screen monitoring session (periodic screenshot interval ${safeInterval}s)`,
+    ttlMinutes: 180,
+  });
+}
+
+export async function stopScreenMonitorSession(params: {
+  ownerUid: string;
+  endpointId: string;
+}): Promise<string> {
+  return createSafeFirewallPolicy({
+    ownerUid: params.ownerUid,
+    endpointId: params.endpointId,
+    action: "stop_screen_monitor",
+    reason: "Administrator stopped live screen monitoring session",
+    ttlMinutes: 30,
+  });
+}
+
+export async function captureScreenshotNow(params: {
+  ownerUid: string;
+  endpointId: string;
+  telegramConfig: OwnerTelegramSettingsRecord | null;
+}): Promise<string> {
+  return createSafeFirewallPolicy({
+    ownerUid: params.ownerUid,
+    endpointId: params.endpointId,
+    action: "capture_screenshot_now",
+    telegramBotToken: params.telegramConfig?.botToken?.trim() || undefined,
+    telegramChatId: params.telegramConfig?.chatId?.trim() || undefined,
+    reason: "Administrator requested immediate on-demand screenshot capture",
+    ttlMinutes: 15,
   });
 }

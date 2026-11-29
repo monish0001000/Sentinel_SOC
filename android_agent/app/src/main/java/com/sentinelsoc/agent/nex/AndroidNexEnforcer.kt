@@ -1,5 +1,8 @@
 package com.sentinelsoc.agent.nex
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
@@ -8,6 +11,8 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.UserManager
+import androidx.core.app.NotificationCompat
+import com.sentinelsoc.agent.R
 import com.sentinelsoc.agent.service.SentinelDeviceAdminReceiver
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,6 +23,8 @@ class AndroidNexEnforcer(private val context: Context) {
 
     companion object {
         const val ACTION_NEX_STATE_CHANGED = "com.sentinelsoc.agent.NEX_STATE_CHANGED"
+        private const val NEX_CHANNEL_ID = "sentinel_nex_mode"
+        private const val NEX_NOTIF_ID = 10044
         private val PROTECTED_SYSTEM_KEEP_LIST = setOf(
             "com.android.systemui",
             "com.android.settings",
@@ -116,13 +123,13 @@ class AndroidNexEnforcer(private val context: Context) {
             notes.add(cap.summaryNote)
         }
 
-        // Launch Sentinel NEX Workspace immediately
-        runCatching {
-            val intent = Intent(context, SentinelNexLauncherActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            }
-            context.startActivity(intent)
-        }.onFailure { notes.add("Launcher start warning: ${it.message}") }
+        // Launch Sentinel NEX Workspace immediately + post tap-to-open notification for Android 10+ BAL
+        val launchIntent = Intent(context, SentinelNexLauncherActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        runCatching { context.startActivity(launchIntent) }
+            .onFailure { notes.add("Launcher start warning: ${it.message}") }
+        postProtectedWorkspaceNotification(launchIntent, payload.apps.count { it.visible && it.allowed && !it.blocked })
 
         context.sendBroadcast(Intent(ACTION_NEX_STATE_CHANGED).setPackage(context.packageName))
 
@@ -200,6 +207,10 @@ class AndroidNexEnforcer(private val context: Context) {
         runCatching { stateFile.delete() }
         runCatching { suspendedFile.delete() }
         runCatching { restrictionsFile.delete() }
+        runCatching {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm?.cancel(NEX_NOTIF_ID)
+        }
 
         context.sendBroadcast(Intent(ACTION_NEX_STATE_CHANGED).setPackage(context.packageName))
 
@@ -252,5 +263,30 @@ class AndroidNexEnforcer(private val context: Context) {
         }
         restrictionsFile.writeText(JSONArray(applied).toString())
         if (applied.isNotEmpty()) methods.add("DeviceOwner Restrictions (${applied.size})")
+    }
+
+    private fun postProtectedWorkspaceNotification(launchIntent: Intent, approvedCount: Int) {
+        runCatching {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(NEX_CHANNEL_ID, "Sentinel NEX Protected Mode", NotificationManager.IMPORTANCE_HIGH)
+                nm.createNotificationChannel(ch)
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                NEX_NOTIF_ID,
+                launchIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val notif = NotificationCompat.Builder(context, NEX_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_sentinel_shield)
+                .setContentTitle("Sentinel NEX Protected Mode Active")
+                .setContentText("$approvedCount approved app(s) available — tap to open Protected Launcher")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setOngoing(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(NEX_NOTIF_ID, notif)
+        }
     }
 }

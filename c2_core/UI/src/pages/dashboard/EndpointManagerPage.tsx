@@ -26,8 +26,6 @@ import {
   CheckCircle2,
   XCircle,
   AlertTriangle,
-  Eye,
-  EyeOff,
   Server,
   KeyRound,
   SlidersHorizontal,
@@ -46,7 +44,6 @@ import {
   OwnerTelegramSettingsRecord,
   promoteAlertToIncident,
   removeEndpointCompletely,
-  saveOwnerTelegramSettings,
   SENTINEL_TELEGRAM_CHAT_URL,
   setEndpointRevoked,
   subscribeEndpointAlerts,
@@ -93,15 +90,8 @@ const EndpointManagerPage = () => {
   const [acks, setAcks] = useState<FirewallPolicyAck[]>([]);
   const [samples, setSamples] = useState<TelemetrySampleRecord[]>([]);
 
-  // Telegram unlock camera settings (owner-only Firestore settings/telegram)
+  // Centralized Telegram integration (configured once in Settings -> Integrations -> Telegram)
   const [savedTg, setSavedTg] = useState<OwnerTelegramSettingsRecord | null>(null);
-  const [botToken, setBotToken] = useState("");
-  const [chatId, setChatId] = useState("");
-  const [captureOnUnlock, setCaptureOnUnlock] = useState(true);
-  const [showBotToken, setShowBotToken] = useState(false);
-  const [savingTg, setSavingTg] = useState(false);
-  const [testingTg, setTestingTg] = useState(false);
-  const [tgTestResult, setTgTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
 
   // Quick firewall control form
   const [blockIp, setBlockIp] = useState("");
@@ -120,14 +110,7 @@ const EndpointManagerPage = () => {
 
   useEffect(() => {
     if (!isFirebaseConfigured || !ownerUid) return;
-    return subscribeOwnerTelegramSettings(ownerUid, (cfg) => {
-      setSavedTg(cfg);
-      if (cfg) {
-        setBotToken(cfg.botToken);
-        setChatId(cfg.chatId);
-        setCaptureOnUnlock(cfg.captureOnUnlock);
-      }
-    });
+    return subscribeOwnerTelegramSettings(ownerUid, setSavedTg);
   }, [ownerUid]);
 
   useEffect(() => {
@@ -147,150 +130,15 @@ const EndpointManagerPage = () => {
     };
   }, [ownerUid, endpointId]);
 
-  const handleSaveTelegram = async (syncToEndpoint: boolean) => {
-    if (!ownerUid) return;
-    const cleanToken = botToken.trim();
-    const cleanChat = chatId.trim();
-    if (!cleanToken || !cleanChat) {
-      toast({
-        title: "Telegram settings incomplete",
-        description: "Enter both your Telegram Bot Token and Chat ID.",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    setSavingTg(true);
-    try {
-      await saveOwnerTelegramSettings(ownerUid, {
-        botToken: cleanToken,
-        chatId: cleanChat,
-        captureOnUnlock,
-        photoCount: 3,
-      });
-
-      if (syncToEndpoint && endpoint && !endpoint.revoked) {
-        await createSafeFirewallPolicy({
-          ownerUid,
-          endpointId: endpoint.endpointId,
-          action: "configure_telegram",
-          reason: "Sync Telegram unlock alert settings to endpoint",
-          ttlMinutes: 15,
-          captureUnlockPhotos: captureOnUnlock,
-          photoCount: 3,
-          telegramBotToken: cleanToken,
-          telegramChatId: cleanChat,
-        });
-      }
-
-      toast({
-        title: syncToEndpoint ? "Telegram Saved & Synced" : "Telegram Settings Saved",
-        description: syncToEndpoint
-          ? `Unlock photo capture (3 photos) configured for ${endpoint?.hostname}.`
-          : "Stored privately in your owner settings.",
-      });
-    } catch (err: unknown) {
-      toast({
-        title: "Save failed",
-        description: err instanceof Error ? err.message : "Unknown error",
-        variant: "destructive",
-      });
-    } finally {
-      setSavingTg(false);
-    }
-  };
-
-  const handleTestTelegram = async () => {
-    const cleanToken = botToken.trim();
-    const cleanChat = chatId.trim();
-    if (!cleanToken) {
-      setTgTestResult({ ok: false, msg: "Enter your Telegram Bot Token first." });
-      return;
-    }
-    setTestingTg(true);
-    setTgTestResult(null);
-    try {
-      const meRes = await fetch(`https://api.telegram.org/bot${encodeURIComponent(cleanToken)}/getMe`);
-      const meJson = await meRes.json();
-      if (!meRes.ok || !meJson?.ok) {
-        setTgTestResult({
-          ok: false,
-          msg: meJson?.description || `Telegram HTTP ${meRes.status}`,
-        });
-        return;
-      }
-      const botUser = meJson.result?.username ? `@${meJson.result.username}` : "Bot";
-
-      if (cleanChat) {
-        const msgRes = await fetch(
-          `https://api.telegram.org/bot${encodeURIComponent(cleanToken)}/sendMessage`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              chat_id: cleanChat,
-              text: `Sentinel SOC connected to ${botUser} for ${endpoint?.hostname || "endpoint"} unlock security alerts (3-photo capture armed).`,
-            }),
-          }
-        );
-        const msgJson = await msgRes.json();
-        if (!msgRes.ok || !msgJson?.ok) {
-          setTgTestResult({
-            ok: false,
-            msg: `${botUser} verified, but chat message failed: ${msgJson?.description || msgRes.status}`,
-          });
-          return;
-        }
-        setTgTestResult({
-          ok: true,
-          msg: `Verified ${botUser} and delivered a test alert to chat ${cleanChat}.`,
-        });
-      } else {
-        setTgTestResult({ ok: true, msg: `Verified bot ${botUser} cleanly.` });
-      }
-    } catch (err: unknown) {
-      setTgTestResult({
-        ok: false,
-        msg: err instanceof Error ? err.message : "Network error contacting Telegram Bot API",
-      });
-    } finally {
-      setTestingTg(false);
-    }
-  };
-
-  const handleClearTelegram = async () => {
-    if (!ownerUid) return;
-    setSavingTg(true);
-    try {
-      await saveOwnerTelegramSettings(ownerUid, null);
-      setBotToken("");
-      setChatId("");
-      setTgTestResult(null);
-      toast({ title: "Telegram token cleared", description: "Removed from your private settings." });
-    } finally {
-      setSavingTg(false);
-    }
-  };
-
   const handleLockWithCapture = async () => {
     if (!ownerUid || !endpoint) return;
     setBusyAction("lock_screen");
     try {
-      const override: OwnerTelegramSettingsRecord | null =
-        botToken.trim() && chatId.trim()
-          ? {
-              botToken: botToken.trim(),
-              chatId: chatId.trim(),
-              captureOnUnlock,
-              photoCount: 3,
-            }
-          : savedTg;
-
       const { policyId, unlockCaptureArmed } = await dispatchRemoteScreenLock({
         ownerUid,
         endpointId: endpoint.endpointId,
         reason: "Remote screen lock with post-unlock 3-photo Telegram capture",
-        telegramOverride: override,
+        telegramOverride: savedTg,
       });
 
       toast({
@@ -592,6 +440,12 @@ const EndpointManagerPage = () => {
                 CONTROL THIS DEVICE
               </Link>
             </Button>
+            <Button asChild size="sm" variant="secondary" className="gap-1.5 font-bold tracking-wide">
+              <Link to={`/dashboard/endpoints/${endpoint.endpointId}/monitor`}>
+                <Activity className="w-3.5 h-3.5" />
+                MONITOR
+              </Link>
+            </Button>
             <Button
               size="sm"
               variant="outline"
@@ -813,140 +667,61 @@ const EndpointManagerPage = () => {
           </div>
         </div>
 
-        {/* Telegram Unlock Camera Capture Settings Card */}
+        {/* Centralized Telegram Integration Status Card */}
         <div className="glass-card rounded-xl border border-primary/30 p-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold uppercase tracking-wider flex items-center gap-2">
                 <Camera className="w-4 h-4 text-primary" />
-                Post-Lock Unlock Camera Alert (3 Photos → Telegram)
+                Telegram Integration (Configured Once)
               </h2>
               <p className="text-xs text-muted-foreground mt-1">
-                When you click <strong>Lock</strong> and the user later unlocks this device (v1.2.0+), the agent captures 3 camera frames and sends them to your Telegram bot.
+                Post-lock unlock camera alerts and live Screen Monitoring screenshots automatically use your centralized Telegram Bot configuration.
               </p>
             </div>
-            <a
-              href={SENTINEL_TELEGRAM_CHAT_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline shrink-0"
-            >
-              @monish_srm_bot <ExternalLink className="w-3 h-3" />
-            </a>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <Label htmlFor="tg-bot-token" className="text-xs">
-                Telegram Bot Token (Stored privately in owner settings)
-              </Label>
-              <div className="relative">
-                <KeyRound className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  id="tg-bot-token"
-                  type={showBotToken ? "text" : "password"}
-                  value={botToken}
-                  onChange={(e) => setBotToken(e.target.value)}
-                  placeholder="123456:ABC-DEF..."
-                  className="pl-8 pr-8 font-mono text-xs h-9"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowBotToken(!showBotToken)}
-                  aria-label={showBotToken ? "Hide bot token" : "Show bot token"}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                >
-                  {showBotToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <Label htmlFor="tg-chat-id" className="text-xs">
-                Telegram Chat ID
-              </Label>
-              <Input
-                id="tg-chat-id"
-                value={chatId}
-                onChange={(e) => setChatId(e.target.value)}
-                placeholder="Numeric Telegram Chat ID"
-                className="font-mono text-xs h-9"
-              />
-            </div>
-          </div>
-
-          <label className="flex items-center gap-2 text-xs cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={captureOnUnlock}
-              onChange={(e) => setCaptureOnUnlock(e.target.checked)}
-              className="rounded border-border"
-            />
-            Automatically capture 3 camera photos &amp; send to Telegram when unlocked after admin lock
-          </label>
-
-          {tgTestResult && (
-            <div
+            <span
               className={cn(
-                "flex items-center gap-2 p-2.5 rounded-lg text-xs border",
-                tgTestResult.ok
-                  ? "bg-success/10 border-success/30 text-success"
-                  : "bg-destructive/10 border-destructive/30 text-destructive"
+                "px-2.5 py-0.5 rounded-full text-[11px] font-bold border",
+                hasTelegramConfigured
+                  ? "bg-success/15 text-success border-success/30"
+                  : "bg-warning/15 text-warning border-warning/30"
               )}
             >
-              {tgTestResult.ok ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-              ) : (
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-              )}
-              <span className="break-words">{tgTestResult.msg}</span>
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="outline" onClick={handleTestTelegram} disabled={testingTg}>
-              {testingTg ? "Testing..." : "Test Telegram Bot"}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => handleSaveTelegram(false)}
-              disabled={savingTg}
-            >
-              Save Private Settings
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => handleSaveTelegram(true)}
-              disabled={savingTg || Boolean(endpoint.revoked)}
-              className="gap-1.5"
-            >
-              <Send className="w-3.5 h-3.5" />
-              Save &amp; Sync to Endpoint
-            </Button>
-            {savedTg?.botToken && (
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={handleClearTelegram}
-                disabled={savingTg}
-                className="text-destructive ml-auto"
-              >
-                Clear Token
-              </Button>
-            )}
+              {hasTelegramConfigured
+                ? `Connected (Chat ••••${savedTg?.chatId.slice(-4)})`
+                : "Not Configured"}
+            </span>
           </div>
 
-          <p className="text-[11px] text-muted-foreground">
-            Status:{" "}
+          <div className="p-3 rounded-lg bg-muted/40 border border-border/50 text-xs text-muted-foreground">
             {hasTelegramConfigured ? (
-              <span className="text-success font-medium">
-                Telegram alert destination configured (sent privately on remote lock / sync).
+              <span>
+                Centralized Telegram bot is active for this endpoint. Click{" "}
+                <strong>Lock &amp; Arm Unlock Capture</strong> above or open{" "}
+                <strong>MONITOR</strong> to start live screen monitoring &amp; screenshot delivery.
               </span>
             ) : (
-              <span>Save your Telegram Bot Token and Chat ID once to enable unlock photo alerts across endpoints.</span>
+              <span>
+                Telegram credentials are not configured yet. Configure your Bot Token and Chat ID once in{" "}
+                <strong>Settings → Integrations · Telegram</strong>.
+              </span>
             )}
-          </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button asChild size="sm" variant="outline" className="gap-1.5">
+              <Link to="/dashboard/settings#telegram">
+                <KeyRound className="w-3.5 h-3.5" />
+                Configure in Settings → Integrations
+              </Link>
+            </Button>
+            <Button asChild size="sm" className="gap-1.5">
+              <Link to={`/dashboard/endpoints/${endpoint.endpointId}/monitor`}>
+                <Activity className="w-3.5 h-3.5" />
+                Open Screen Monitor
+              </Link>
+            </Button>
+          </div>
         </div>
       </div>
 

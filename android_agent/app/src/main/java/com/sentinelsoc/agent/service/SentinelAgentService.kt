@@ -62,6 +62,10 @@ class SentinelAgentService : Service() {
         const val ACTION_SYNC_NOW = "com.sentinelsoc.agent.SYNC_NOW"
         const val ACTION_UNENROLL = "com.sentinelsoc.agent.UNENROLL"
         const val ACTION_NEX_LOCAL_RECOVERY = "com.sentinelsoc.agent.NEX_LOCAL_RECOVERY"
+        const val ACTION_MEDIA_PROJECTION_RESULT = "com.sentinelsoc.agent.MEDIA_PROJECTION_RESULT"
+        const val ACTION_STOP_SCREEN_MONITOR = "com.sentinelsoc.agent.STOP_SCREEN_MONITOR"
+        const val EXTRA_MP_RESULT_CODE = "mp_result_code"
+        const val EXTRA_MP_DATA_INTENT = "mp_data_intent"
         private const val CHANNEL_ID = "sentinel_soc_agent"
         private const val NOTIF_ID = 10042
     }
@@ -72,6 +76,13 @@ class SentinelAgentService : Service() {
     private lateinit var queueDb: DurableQueueDb
     private lateinit var collector: AndroidTelemetryCollector
     private lateinit var nexEnforcer: AndroidNexEnforcer
+    private lateinit var screenMonitor: com.sentinelsoc.agent.nex.AndroidScreenMonitorManager
+
+    @Volatile
+    private var activeFirebaseClient: FirebaseRestClient? = null
+
+    @Volatile
+    private var activeIdToken: String? = null
     private val processedPolicies = HashSet<String>()
     private val processedNexDeployments = HashSet<String>()
     private var lastAppInventoryAtMs = 0L
@@ -100,6 +111,7 @@ class SentinelAgentService : Service() {
         queueDb = DurableQueueDb(applicationContext)
         collector = AndroidTelemetryCollector(applicationContext)
         nexEnforcer = AndroidNexEnforcer(applicationContext)
+        screenMonitor = com.sentinelsoc.agent.nex.AndroidScreenMonitorManager(applicationContext)
         nexEnforcer.loadCachedState()?.let {
             AgentRuntimeState.log("Restored offline Sentinel NEX state: ${it.mode.uppercase()} (v${it.policyVersion})")
         }
@@ -164,6 +176,39 @@ class SentinelAgentService : Service() {
                 lastAppInventoryAtMs = 0L
                 AgentRuntimeState.log("Manual sync triggered.")
             }
+            ACTION_STOP_SCREEN_MONITOR -> {
+                screenMonitor.stop()
+                forceSyncRequested = true
+                AgentRuntimeState.log("Screen monitoring stopped.")
+            }
+            ACTION_MEDIA_PROJECTION_RESULT -> {
+                val resCode = intent.getIntExtra(EXTRA_MP_RESULT_CODE, android.app.Activity.RESULT_CANCELED)
+                @Suppress("DEPRECATION")
+                val resData = intent.getParcelableExtra<Intent>(EXTRA_MP_DATA_INTENT)
+                if (resCode == android.app.Activity.RESULT_OK && resData != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    runCatching {
+                        startForeground(
+                            NOTIF_ID,
+                            buildNotification("Sentinel SOC: screen monitoring active"),
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                        )
+                    }
+                }
+                val cfg = identityStore.loadConfig()
+                val fb = activeFirebaseClient ?: cfg?.let { FirebaseRestClient(it.firebaseProjectId, it.firebaseWebApiKey) }
+                if (fb != null) {
+                    screenMonitor.handleConsentResult(
+                        resultCode = resCode,
+                        data = resData,
+                        firebase = fb,
+                        identityProvider = { identityStore.loadIdentity() },
+                        tokenProvider = { activeIdToken },
+                        hostname = Build.MODEL
+                    )
+                }
+                forceSyncRequested = true
+                return START_STICKY
+            }
         }
 
         val notification = buildNotification("Sentinel SOC active — monitoring device")
@@ -182,6 +227,7 @@ class SentinelAgentService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        runCatching { screenMonitor.stop() }
         runCatching { unregisterReceiver(unlockReceiver) }
         workerJob?.cancel()
         scope.cancel()
@@ -362,42 +408,14 @@ class SentinelAgentService : Service() {
                             identityStore.saveIdentity(updated)
                         }
                         drainQueue(firebase, currentId, idToken)
-                        val pending = queueDb.getPendingCount()
-                        val syncState = if (pending == 0) "synced" else "syncing"
-                        firebase.uploadHeartbeat(currentId, idToken, snap, pending, syncState)
-                        if (lastAppInventoryAtMs == 0L || nowMs - lastAppInventoryAtMs >= 120_000L) {
-                            lastAppInventoryAtMs = nowMs
-                            val freshApps = AndroidAppInventoryCollector.discoverInstalledApps(applicationContext)
-                            val invHash = AndroidAppInventoryCollector.computeInventoryHash(freshApps)
-                            cachedAppCount = freshApps.size
-                            if (invHash != lastUploadedInventoryHash) {
-                                firebase.uploadInventory(currentId, idToken, invHash, freshApps)
-                                lastUploadedInventoryHash = invHash
-                            }
-                        }
-                        if (lastReleaseCheckMs == 0L || nowMs - lastReleaseCheckMs >= 600_000L) {
-                            lastReleaseCheckMs = nowMs
-                            val manifest = firebase.fetchReleaseManifest("android", idToken)
-                            val evaluated = ReleaseVersionComparer.evaluateRelease(snap.agentVersion, manifest)
-                            latestUpdateStatus = evaluated
-                            AgentRuntimeState.update(
-                                updateAvailableVersion = if (evaluated.updateState == "update_available") evaluated.availableVersion else "",
-                                updateDownloadUrl = evaluated.availableUrl,
-                                updateSha256 = evaluated.availableSha256
-                            )
-                        }
-                        val statePayload = nexEnforcer.currentState.copy(
-                            appCount = cachedAppCount,
-                            inventoryHash = lastUploadedInventoryHash
-                        )
-                        firebase.uploadNexSnapshot(currentId, idToken, null, statePayload, latestUpdateStatus)
-                        pollAndHandleNexDeployments(firebase, currentId, idToken)
-                        AgentRuntimeState.update(nexMode = nexEnforcer.currentState.mode)
-                        val nexTag = if (nexEnforcer.currentState.mode == "protected") "PROTECTED" else "UNPROTECTED"
-                        pushSnapshotToUi(snap, pending, "Online · $nexTag")
-                        updateNotification("Online · $nexTag · Bat ${snap.batteryPercent ?: "?"}%")
 
-                        val unenroll = pollAndHandlePolicies(firebase, currentId, idToken)
+                        // Execute NEX deployments and control policies FIRST so heavy inventory uploads never delay ACKs
+                        runCatching { pollAndHandleNexDeployments(firebase, currentId, idToken) }
+                            .onFailure { AgentRuntimeState.log("NEX poll error: ${it.message}") }
+
+                        val unenroll = runCatching { pollAndHandlePolicies(firebase, currentId, idToken) }
+                            .onFailure { AgentRuntimeState.log("Policy poll error: ${it.message}") }
+                            .getOrDefault(false)
                         if (unenroll) {
                             AgentRuntimeState.log("Remote unenroll executed cleanly.")
                             if (nexEnforcer.currentState.mode == "protected") {
@@ -415,6 +433,47 @@ class SentinelAgentService : Service() {
                             stopSelf()
                             return
                         }
+
+                        activeFirebaseClient = firebase
+                        activeIdToken = idToken
+                        val pending = queueDb.getPendingCount()
+                        val syncState = if (pending == 0) "synced" else "syncing"
+                        firebase.uploadHeartbeat(currentId, idToken, snap, pending, syncState, screenMonitor.state)
+
+                        if (lastAppInventoryAtMs == 0L || nowMs - lastAppInventoryAtMs >= 120_000L) {
+                            lastAppInventoryAtMs = nowMs
+                            runCatching {
+                                val freshApps = AndroidAppInventoryCollector.discoverInstalledApps(applicationContext)
+                                val invHash = AndroidAppInventoryCollector.computeInventoryHash(freshApps)
+                                cachedAppCount = freshApps.size
+                                if (invHash != lastUploadedInventoryHash) {
+                                    firebase.uploadInventory(currentId, idToken, invHash, freshApps)
+                                    lastUploadedInventoryHash = invHash
+                                }
+                            }.onFailure { AgentRuntimeState.log("Inventory sync deferred: ${it.message}") }
+                        }
+                        if (lastReleaseCheckMs == 0L || nowMs - lastReleaseCheckMs >= 600_000L) {
+                            lastReleaseCheckMs = nowMs
+                            runCatching {
+                                val manifest = firebase.fetchReleaseManifest("android", idToken)
+                                val evaluated = ReleaseVersionComparer.evaluateRelease(snap.agentVersion, manifest)
+                                latestUpdateStatus = evaluated
+                                AgentRuntimeState.update(
+                                    updateAvailableVersion = if (evaluated.updateState == "update_available") evaluated.availableVersion else "",
+                                    updateDownloadUrl = evaluated.availableUrl,
+                                    updateSha256 = evaluated.availableSha256
+                                )
+                            }
+                        }
+                        val statePayload = nexEnforcer.currentState.copy(
+                            appCount = cachedAppCount,
+                            inventoryHash = lastUploadedInventoryHash
+                        )
+                        runCatching { firebase.uploadNexSnapshot(currentId, idToken, null, statePayload, latestUpdateStatus) }
+                        AgentRuntimeState.update(nexMode = nexEnforcer.currentState.mode)
+                        val nexTag = if (nexEnforcer.currentState.mode == "protected") "PROTECTED" else "UNPROTECTED"
+                        pushSnapshotToUi(snap, pending, "Online · $nexTag")
+                        updateNotification("Online · $nexTag · Bat ${snap.batteryPercent ?: "?"}%")
                         failures = 0
                         nextSyncAllowedMs = 0L
                     } catch (authEx: FirebaseAuthException) {
@@ -529,6 +588,53 @@ class SentinelAgentService : Service() {
                             endpointId = identity.endpointId,
                             state = "applied",
                             message = "Android telemetry & sensors synced: Bat=${fresh.batteryPercent ?: "?"}%, Cam=${fresh.cameraInUse}, Mic=${fresh.microphoneInUse}, ${fresh.activeConnections.size} sockets.",
+                            acknowledgedAtIso = Instant.now().toString()
+                        )
+                    }
+                    "start_screen_monitor" -> {
+                        val cfg = identityStore.loadConfig()
+                        val (_, msg) = screenMonitor.startSessionRequest(
+                            intervalSeconds = pol.intervalSeconds,
+                            token = cfg?.telegramBotToken,
+                            chat = cfg?.telegramChatId
+                        )
+                        PolicyAck(
+                            ackId = "${pol.policyId}_applied",
+                            policyId = pol.policyId,
+                            endpointId = identity.endpointId,
+                            state = "applied",
+                            message = msg,
+                            acknowledgedAtIso = Instant.now().toString()
+                        )
+                    }
+                    "stop_screen_monitor" -> {
+                        val (_, msg) = screenMonitor.stop()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            runCatching {
+                                startForeground(
+                                    NOTIF_ID,
+                                    buildNotification("Sentinel SOC active — monitoring device"),
+                                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                                )
+                            }
+                        }
+                        PolicyAck(
+                            ackId = "${pol.policyId}_applied",
+                            policyId = pol.policyId,
+                            endpointId = identity.endpointId,
+                            state = "applied",
+                            message = msg,
+                            acknowledgedAtIso = Instant.now().toString()
+                        )
+                    }
+                    "capture_screenshot_now" -> {
+                        val (ok, msg) = screenMonitor.requestCaptureNow()
+                        PolicyAck(
+                            ackId = "${pol.policyId}_${if (ok) "applied" else "failed"}",
+                            policyId = pol.policyId,
+                            endpointId = identity.endpointId,
+                            state = if (ok) "applied" else "failed",
+                            message = msg,
                             acknowledgedAtIso = Instant.now().toString()
                         )
                     }

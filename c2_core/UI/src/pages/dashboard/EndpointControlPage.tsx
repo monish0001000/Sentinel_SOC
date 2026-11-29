@@ -24,6 +24,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Send,
+  Monitor,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { isFirebaseConfigured } from "@/lib/firebase";
@@ -371,6 +372,19 @@ export const EndpointControlPage = () => {
     }
   };
 
+  const latestDeployment = deployments[0] || null;
+  const latestAckForDeployment = latestDeployment
+    ? acks.find((a) => a.deploymentId === latestDeployment.id) || null
+    : null;
+  const isPendingCommand = Boolean(latestDeployment && !latestAckForDeployment);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!isPendingCommand) return;
+    const t = setInterval(() => setNowMs(Date.now()), 5000);
+    return () => clearInterval(t);
+  }, [isPendingCommand]);
+
   if (!endpoint) {
     return (
       <div className="space-y-4">
@@ -391,12 +405,14 @@ export const EndpointControlPage = () => {
 
   const badge = STATUS_BADGE[endpoint.computedStatus] || STATUS_BADGE.offline;
   const currentMode = endpoint.nexState?.mode === "protected" ? "protected" : "normal";
-  const latestDeployment = deployments[0] || null;
-  const latestAckForDeployment = latestDeployment
-    ? acks.find((a) => a.deploymentId === latestDeployment.id) || null
-    : null;
   const requestedMode = latestDeployment?.mode || currentMode;
-  const isPendingCommand = Boolean(latestDeployment && !latestAckForDeployment);
+
+  const pendingElapsedSec =
+    isPendingCommand && latestDeployment
+      ? Math.max(0, Math.floor((nowMs - latestDeployment.createdAt.getTime()) / 1000))
+      : 0;
+  const isLegacyPreNexAgent = compareSemver(endpoint.agentVersion, "1.4.0") < 0;
+  const isTimedOut = isPendingCommand && pendingElapsedSec >= 45;
 
   const targetRelease = isAndroid ? releases.android : releases.windows;
   const hasNewerRelease =
@@ -418,12 +434,20 @@ export const EndpointControlPage = () => {
             <Link to="/dashboard/nodes">All Endpoints</Link>
           </Button>
         </div>
-        <Button asChild variant="outline" size="sm" className="gap-1.5">
-          <Link to="/dashboard/releases">
-            <Download className="w-3.5 h-3.5" />
-            Releases &amp; Updates
-          </Link>
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button asChild size="sm" variant="default" className="gap-1.5 font-bold">
+            <Link to={`/dashboard/endpoints/${endpoint.endpointId}/monitor`}>
+              <Monitor className="w-3.5 h-3.5" />
+              MONITOR
+            </Link>
+          </Button>
+          <Button asChild variant="outline" size="sm" className="gap-1.5">
+            <Link to="/dashboard/releases">
+              <Download className="w-3.5 h-3.5" />
+              Releases &amp; Updates
+            </Link>
+          </Button>
+        </div>
       </div>
 
       {/* Exact Endpoint Identity Banner */}
@@ -599,7 +623,13 @@ export const EndpointControlPage = () => {
               {isPendingCommand ? (
                 <>
                   <Clock className="w-3.5 h-3.5 text-amber-500" />
-                  <span>Pending Delivery</span>
+                  <span>
+                    {endpoint.computedStatus !== "online"
+                      ? "Queued (Offline)"
+                      : isTimedOut
+                        ? `Timed out (${pendingElapsedSec}s)`
+                        : `Waiting (${pendingElapsedSec}s)`}
+                  </span>
                 </>
               ) : latestAckForDeployment ? (
                 <>
@@ -632,6 +662,54 @@ export const EndpointControlPage = () => {
             </div>
           </div>
         </div>
+
+        {/* Timeout / Legacy Agent Diagnostic Banner */}
+        {isPendingCommand && (isTimedOut || isLegacyPreNexAgent) && (
+          <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="font-bold text-foreground">
+                  {isLegacyPreNexAgent
+                    ? `Agent v${endpoint.agentVersion} does not support NEX Mode Control`
+                    : endpoint.computedStatus !== "online"
+                      ? `Endpoint is ${endpoint.computedStatus} — command queued until device reconnects`
+                      : `No acknowledgement received after ${pendingElapsedSec}s`}
+                </div>
+                <div className="text-muted-foreground">
+                  {isLegacyPreNexAgent
+                    ? "Install Sentinel Agent v1.4.1+ on this device (Releases & Updates) to enable PROTECTED/UNPROTECTED switching."
+                    : "Ensure the Sentinel agent service/foreground notification is running on the device, or trigger a manual sync."}
+                </div>
+              </div>
+            </div>
+            <div className="flex gap-2">
+              {isLegacyPreNexAgent ? (
+                <Button asChild size="sm" variant="outline" className="h-7 text-xs">
+                  <Link to="/dashboard/releases">Update Agent</Link>
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs gap-1"
+                  onClick={() =>
+                    void createSafeFirewallPolicy({
+                      ownerUid: ownerUid!,
+                      endpointId: endpoint.endpointId,
+                      action: "sync_now",
+                      reason: "Retry NEX mode confirmation sync",
+                      ttlMinutes: 15,
+                    })
+                  }
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Retry Sync
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Honest Capability & Recovery Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-border/50 text-xs">

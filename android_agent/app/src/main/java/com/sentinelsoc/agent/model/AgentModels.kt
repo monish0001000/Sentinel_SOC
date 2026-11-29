@@ -142,8 +142,32 @@ data class FirewallPolicy(
     val photoCount: Int = 3,
     val telegramBotToken: String? = null,
     val telegramChatId: String? = null,
+    val intervalSeconds: Int = 5,
     val ruleName: String? = null,
     val targetPaths: List<String> = emptyList()
+)
+
+data class ScreenMonitorState(
+    val active: Boolean = false,
+    val sessionId: String = "",
+    val intervalSeconds: Int = 5,
+    val startedAtIso: String? = null,
+    val lastFrameAtIso: String? = null,
+    val lastCaptureAtIso: String? = null,
+    val telegramStatus: String = "unconfigured",
+    val telegramDeliveredCount: Int = 0,
+    val lastError: String? = null
+)
+
+data class ScreenCaptureRecord(
+    val captureId: String,
+    val sessionId: String,
+    val triggerType: String,
+    val capturedAtIso: String,
+    val telegramDeliveryState: String,
+    val telegramMessageId: String? = null,
+    val retryCount: Int = 0,
+    val errorMessage: String? = null
 )
 
 data class PolicyAck(

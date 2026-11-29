@@ -65,6 +65,7 @@ export interface OwnerTelegramSettingsRecord {
   chatId: string;
   captureOnUnlock: boolean;
   photoCount: number;
+  screenshotIntervalSeconds?: number;
   updatedAt?: Date;
 }
 
@@ -167,6 +168,22 @@ export interface NexInstalledAppRecord {
   iconBase64?: string;
 }
 
+export interface ScreenMonitorStateRecord {
+  active: boolean;
+  sessionId?: string;
+  mode?: string;
+  consentGranted?: boolean;
+  intervalSeconds?: number;
+  frameWidth?: number;
+  frameHeight?: number;
+  frameUpdatedAt?: Date | null;
+  lastScreenshotAt?: Date | null;
+  telegramStatus?: string;
+  telegramDeliveredCount?: number;
+  telegramError?: string;
+  lastError?: string;
+}
+
 export interface EndpointUpdateStatusRecord {
   availableVersion?: string;
   updateState: "up_to_date" | "update_available" | "downloading" | "installing" | "updated" | "failed" | string;
@@ -232,6 +249,7 @@ export interface EndpointRecord {
   installedApps?: NexInstalledAppRecord[];
   nexState?: NexEndpointStateRecord;
   updateStatus?: EndpointUpdateStatusRecord;
+  screenMonitorState?: ScreenMonitorStateRecord;
   latestMetrics?: {
     cpuPercent: number;
     memoryPercent: number;
@@ -556,6 +574,50 @@ export function subscribeEndpoints(
                   : undefined,
               }
             : undefined,
+          screenMonitorState: data.screenMonitorState
+            ? {
+                active: Boolean(data.screenMonitorState.active),
+                sessionId: data.screenMonitorState.sessionId
+                  ? String(data.screenMonitorState.sessionId)
+                  : undefined,
+                mode: data.screenMonitorState.mode ? String(data.screenMonitorState.mode) : undefined,
+                consentGranted:
+                  data.screenMonitorState.consentGranted !== undefined
+                    ? Boolean(data.screenMonitorState.consentGranted)
+                    : undefined,
+                intervalSeconds:
+                  data.screenMonitorState.intervalSeconds !== undefined
+                    ? Number(data.screenMonitorState.intervalSeconds)
+                    : 5,
+                frameWidth:
+                  data.screenMonitorState.frameWidth !== undefined
+                    ? Number(data.screenMonitorState.frameWidth)
+                    : undefined,
+                frameHeight:
+                  data.screenMonitorState.frameHeight !== undefined
+                    ? Number(data.screenMonitorState.frameHeight)
+                    : undefined,
+                frameUpdatedAt: data.screenMonitorState.frameUpdatedAt?.toDate
+                  ? data.screenMonitorState.frameUpdatedAt.toDate()
+                  : null,
+                lastScreenshotAt: data.screenMonitorState.lastScreenshotAt?.toDate
+                  ? data.screenMonitorState.lastScreenshotAt.toDate()
+                  : null,
+                telegramStatus: data.screenMonitorState.telegramStatus
+                  ? String(data.screenMonitorState.telegramStatus)
+                  : undefined,
+                telegramDeliveredCount:
+                  data.screenMonitorState.telegramDeliveredCount !== undefined
+                    ? Number(data.screenMonitorState.telegramDeliveredCount)
+                    : 0,
+                telegramError: data.screenMonitorState.telegramError
+                  ? String(data.screenMonitorState.telegramError)
+                  : undefined,
+                lastError: data.screenMonitorState.lastError
+                  ? String(data.screenMonitorState.lastError)
+                  : undefined,
+              }
+            : undefined,
           latestMetrics: data.latestMetrics,
         };
       });
@@ -620,7 +682,10 @@ export type EndpointPolicyAction =
   | "update_fim_paths"
   | "configure_nex_key"
   | "refresh_inventory"
-  | "update_agent";
+  | "update_agent"
+  | "start_screen_monitor"
+  | "stop_screen_monitor"
+  | "capture_screenshot_now";
 
 export async function createSafeFirewallPolicy(params: {
   ownerUid: string;
@@ -637,6 +702,7 @@ export async function createSafeFirewallPolicy(params: {
   ttlMinutes?: number;
   captureUnlockPhotos?: boolean;
   photoCount?: number;
+  intervalSeconds?: number;
   telegramBotToken?: string;
   telegramChatId?: string;
   targetPaths?: string[];
@@ -665,6 +731,7 @@ export async function createSafeFirewallPolicy(params: {
       version: 1,
       captureUnlockPhotos: Boolean(params.captureUnlockPhotos),
       photoCount: params.photoCount ?? (params.captureUnlockPhotos ? 3 : 0),
+      intervalSeconds: params.intervalSeconds ?? null,
       telegramBotToken: params.telegramBotToken?.trim() || null,
       telegramChatId: params.telegramChatId?.trim() || null,
       targetPaths: params.targetPaths?.length ? params.targetPaths : null,
@@ -782,6 +849,7 @@ export function subscribeOwnerTelegramSettings(
       chatId: String(d.chatId || ""),
       captureOnUnlock: d.captureOnUnlock !== false,
       photoCount: Number(d.photoCount || 3),
+      screenshotIntervalSeconds: Number(d.screenshotIntervalSeconds || 5),
       updatedAt: d.updatedAt?.toDate ? d.updatedAt.toDate() : undefined,
     });
   });
@@ -804,6 +872,7 @@ export async function saveOwnerTelegramSettings(
     chatId: settings.chatId.trim(),
     captureOnUnlock: settings.captureOnUnlock !== false,
     photoCount: Math.max(1, Math.min(5, Number(settings.photoCount || 3))),
+    screenshotIntervalSeconds: Math.max(3, Math.min(300, Number(settings.screenshotIntervalSeconds || 5))),
     updatedAt: serverTimestamp(),
   });
 }
@@ -861,6 +930,8 @@ export async function removeEndpointCompletely(
     "nexDeployments",
     "nexAcks",
     "inventory",
+    "screenStream",
+    "screenCaptures",
   ]) {
     await deleteSubcollectionDocs(ownerUid, endpointId, sub);
   }
