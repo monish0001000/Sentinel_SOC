@@ -182,9 +182,10 @@ class SentinelAgentService : Service() {
                 AgentRuntimeState.log("Screen monitoring stopped.")
             }
             ACTION_MEDIA_PROJECTION_RESULT -> {
-                val resCode = intent.getIntExtra(EXTRA_MP_RESULT_CODE, android.app.Activity.RESULT_CANCELED)
+                val resCode = intent?.getIntExtra(EXTRA_MP_RESULT_CODE, android.app.Activity.RESULT_CANCELED)
+                    ?: android.app.Activity.RESULT_CANCELED
                 @Suppress("DEPRECATION")
-                val resData = intent.getParcelableExtra<Intent>(EXTRA_MP_DATA_INTENT)
+                val resData = intent?.getParcelableExtra<Intent>(EXTRA_MP_DATA_INTENT)
                 if (resCode == android.app.Activity.RESULT_OK && resData != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     runCatching {
                         startForeground(
@@ -195,7 +196,7 @@ class SentinelAgentService : Service() {
                     }
                 }
                 val cfg = identityStore.loadConfig()
-                val fb = activeFirebaseClient ?: cfg?.let { FirebaseRestClient(it.firebaseProjectId, it.firebaseWebApiKey) }
+                val fb = activeFirebaseClient ?: cfg?.let { FirebaseRestClient(it) }
                 if (fb != null) {
                     screenMonitor.handleConsentResult(
                         resultCode = resCode,
