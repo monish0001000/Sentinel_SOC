@@ -589,10 +589,10 @@ class SentinelAgentService : Service() {
                         }
                     }
                     "configure_nex_key" -> {
+                        val currentCfg = identityStore.loadConfig()
                         val keyVal = pol.targetPaths.firstOrNull()?.trim() ?: pol.ruleName?.trim().orEmpty()
-                        if (keyVal.isNotBlank()) {
-                            val updatedId = identity.copy(nexSigningKey = keyVal)
-                            identityStore.saveIdentity(updatedId)
+                        if (currentCfg != null && keyVal.isNotBlank()) {
+                            identityStore.saveConfig(currentCfg.copy(nexSigningKey = keyVal))
                             PolicyAck(
                                 ackId = "${pol.policyId}_applied",
                                 policyId = pol.policyId,
@@ -744,11 +744,12 @@ class SentinelAgentService : Service() {
             if (processedNexDeployments.contains(dep.deploymentId)) continue
 
             val activeVersion = nexEnforcer.currentState.activePolicyVersion
+            val currentCfg = identityStore.loadConfig()
             val validation = NexPolicyValidator.validate(
                 deployment = dep,
                 currentEndpointId = identity.endpointId,
                 activeVersion = activeVersion,
-                hmacKeyHex = identity.nexSigningKey,
+                hmacKeyHex = currentCfg?.nexSigningKey,
                 hasSeenNonce = { nonce -> queueDb.hasSeenNexNonce(nonce) }
             )
 
