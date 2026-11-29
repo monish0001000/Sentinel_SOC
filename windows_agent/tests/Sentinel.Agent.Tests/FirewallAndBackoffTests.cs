@@ -185,4 +185,35 @@ public sealed class FirewallAndBackoffTests
         backoff.RecordSuccess();
         Assert.Equal(0, backoff.ConsecutiveFailures);
     }
+
+    [Fact]
+    public void Lifecycle_TelegramAndLockActions_Validate_EvenWhenFirewallDisabled()
+    {
+        var cfg = new AgentConfig { EnableRemoteFirewallControl = false };
+        var mgr = new SafeFirewallManager(cfg);
+
+        var lockPol = new FirewallPolicy
+        {
+            PolicyId = "pol-lock-1",
+            TargetEndpointId = "ep-1",
+            Action = "lock_screen",
+            CaptureUnlockPhotos = true,
+            PhotoCount = 3,
+            Approved = true,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10)
+        };
+        var tgPol = new FirewallPolicy
+        {
+            PolicyId = "pol-tg-1",
+            TargetEndpointId = "ep-1",
+            Action = "configure_telegram",
+            CaptureUnlockPhotos = true,
+            PhotoCount = 3,
+            Approved = true,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10)
+        };
+
+        Assert.True(mgr.ValidatePolicy(lockPol, "ep-1").Valid);
+        Assert.True(mgr.ValidatePolicy(tgPol, "ep-1").Valid);
+    }
 }

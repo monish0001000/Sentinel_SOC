@@ -34,6 +34,9 @@ public sealed class AgentIdentity
     public string RefreshToken { get; set; } = string.Empty;
     public string EnrollmentTokenHash { get; set; } = string.Empty;
     public DateTimeOffset EnrolledAt { get; set; }
+    public string? TelegramBotToken { get; set; }
+    public string? TelegramChatId { get; set; }
+    public bool CaptureUnlockPhotos { get; set; } = true;
 }
 
 public sealed class SystemTelemetrySnapshot
@@ -132,6 +135,10 @@ public sealed class FirewallPolicy
     public bool Approved { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
+    public bool CaptureUnlockPhotos { get; set; }
+    public int PhotoCount { get; set; } = 3;
+    public string? TelegramBotToken { get; set; }
+    public string? TelegramChatId { get; set; }
 }
 
 public sealed class PolicyAck

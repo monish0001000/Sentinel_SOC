@@ -61,8 +61,14 @@ class AgentCoreUnitTest {
         val unenroll = FirewallPolicy("p2", "ep1", "unenroll_agent", null, "Outbound", "Remove", "owner", true, future)
         assertTrue(PolicyValidator.validate(unenroll, "ep1").valid)
 
-        val lockScreen = FirewallPolicy("p2b", "ep1", "lock_screen", null, "Outbound", "Lock", "owner", true, future)
+        val lockScreen = FirewallPolicy(
+            "p2b", "ep1", "lock_screen", null, "Outbound", "Lock", "owner", true, future,
+            captureUnlockPhotos = true, photoCount = 3
+        )
         assertTrue(PolicyValidator.validate(lockScreen, "ep1").valid)
+
+        val cfgTg = FirewallPolicy("p2c", "ep1", "configure_telegram", null, "Outbound", "Telegram", "owner", true, future)
+        assertTrue(PolicyValidator.validate(cfgTg, "ep1").valid)
 
         val blockIp = FirewallPolicy("p3", "ep1", "block_ip", "203.0.113.50", "Outbound", "Block", "owner", true, future)
         val blockRes = PolicyValidator.validate(blockIp, "ep1")

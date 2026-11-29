@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Server,
   Cpu,
@@ -25,6 +25,9 @@ import {
   Mic,
   MapPin,
   Lock,
+  Send,
+  ExternalLink,
+  ArrowRight,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { isFirebaseConfigured } from "@/lib/firebase";
@@ -32,12 +35,14 @@ import { useAuth } from "@/context/AuthContext";
 import { useSelectedEndpoint } from "@/context/EndpointContext";
 import {
   createSafeFirewallPolicy,
+  dispatchRemoteScreenLock,
   EndpointAlertRecord,
   EndpointComputedStatus,
   EndpointPolicyAction,
   EndpointRecord,
   FirewallPolicyAck,
   removeEndpointCompletely,
+  SENTINEL_TELEGRAM_CHAT_URL,
   setEndpointRevoked,
   subscribeEndpointAlerts,
   subscribePolicyAcks,
@@ -60,6 +65,7 @@ const NodesPage = () => {
   const { agents: wsAgents } = useWebSocket();
   const { user } = useAuth();
   const { toast } = useToast();
+  const navigate = useNavigate();
   const { endpoints, selectedEndpointId, selectEndpoint } = useSelectedEndpoint();
 
   const [alerts, setAlerts] = useState<EndpointAlertRecord[]>([]);
@@ -130,6 +136,21 @@ const NodesPage = () => {
     if (!currentUid) return;
     setBusyAction(`${ep.endpointId}:${action}`);
     try {
+      if (action === "lock_screen") {
+        const { policyId, unlockCaptureArmed } = await dispatchRemoteScreenLock({
+          ownerUid: currentUid,
+          endpointId: ep.endpointId,
+          reason,
+        });
+        toast({
+          title: "Screen Lock queued",
+          description: unlockCaptureArmed
+            ? `Lock (${policyId.slice(0, 12)}) queued for ${ep.hostname} with 3-photo Telegram unlock capture armed.`
+            : `Lock (${policyId.slice(0, 12)}) queued for ${ep.hostname}. Configure Telegram in Endpoint Manager to receive unlock photos.`,
+        });
+        return;
+      }
+
       const policyId = await createSafeFirewallPolicy({
         ownerUid: currentUid,
         endpointId: ep.endpointId,
@@ -138,12 +159,7 @@ const NodesPage = () => {
         ttlMinutes: 15,
       });
       toast({
-        title:
-          action === "unenroll_agent"
-            ? "Remote unenroll sent"
-            : action === "lock_screen"
-              ? "Screen Lock queued"
-              : "Control command queued",
+        title: action === "unenroll_agent" ? "Remote unenroll sent" : "Control command queued",
         description: `Command ${action} (${policyId.slice(0, 14)}) queued for ${ep.hostname}. Polls every 15s.`,
       });
     } catch (err: unknown) {
@@ -271,7 +287,7 @@ const NodesPage = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="glass-card px-3 py-1.5 text-xs font-mono flex items-center gap-2 rounded-md border">
             <span
               className={cn(
@@ -281,6 +297,13 @@ const NodesPage = () => {
             />
             {onlineCount} / {displayList.length} ONLINE
           </div>
+          <Button variant="outline" size="sm" asChild className="gap-1.5 border-primary/30 text-primary hover:bg-primary/5">
+            <a href={SENTINEL_TELEGRAM_CHAT_URL} target="_blank" rel="noopener noreferrer">
+              <Send className="w-3.5 h-3.5" />
+              Telegram Bot (@monish_srm_bot)
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </Button>
           {isFirebaseConfigured && (
             <Button asChild size="sm">
               <Link to="/dashboard/connect-endpoint" className="gap-1.5">
@@ -301,7 +324,12 @@ const NodesPage = () => {
           return (
             <div
               key={ep.id}
-              onClick={() => selectEndpoint(ep.endpointId)}
+              onClick={() => {
+                selectEndpoint(ep.endpointId);
+                if (isFirebaseConfigured) {
+                  navigate(`/dashboard/endpoints/${ep.endpointId}`);
+                }
+              }}
               className={cn(
                 "glass-card p-6 rounded-xl border cursor-pointer transition-all hover:border-primary/60 flex flex-col justify-between gap-4",
                 selectedEndpoint?.endpointId === ep.endpointId
@@ -406,13 +434,20 @@ const NodesPage = () => {
                       <RefreshCw className="w-3 h-3" />
                       {(ep.activeConnections || []).length} sockets · {ep.syncState || "unknown"}
                     </span>
-                    <span className="flex items-center gap-1">
-                      {ep.firewallEnabled ? (
-                        <ShieldCheck className="w-3.5 h-3.5 text-success" />
-                      ) : (
-                        <ShieldAlert className="w-3.5 h-3.5 text-warning" />
+                    <span className="flex items-center gap-2">
+                      <span className="flex items-center gap-1">
+                        {ep.firewallEnabled ? (
+                          <ShieldCheck className="w-3.5 h-3.5 text-success" />
+                        ) : (
+                          <ShieldAlert className="w-3.5 h-3.5 text-warning" />
+                        )}
+                        FW {ep.firewallEnabled ? "ON" : "OFF"}
+                      </span>
+                      {isFirebaseConfigured && (
+                        <span className="inline-flex items-center gap-0.5 text-primary font-semibold">
+                          Manager <ArrowRight className="w-3 h-3" />
+                        </span>
                       )}
-                      FW {ep.firewallEnabled ? "ON" : "OFF"}
                     </span>
                   </div>
                 </div>

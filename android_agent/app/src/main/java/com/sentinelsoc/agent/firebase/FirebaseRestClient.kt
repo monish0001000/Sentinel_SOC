@@ -271,7 +271,11 @@ class FirebaseRestClient(private val config: AgentConfig) {
                     reason = getStr(f, "reason"),
                     createdBy = getStr(f, "createdBy"),
                     approved = getBool(f, "approved"),
-                    expiresAtIso = getTime(f, "expiresAt")
+                    expiresAtIso = getTime(f, "expiresAt"),
+                    captureUnlockPhotos = getBool(f, "captureUnlockPhotos"),
+                    photoCount = f.optJSONObject("photoCount")?.optString("integerValue")?.toIntOrNull() ?: 3,
+                    telegramBotToken = getOptStr(f, "telegramBotToken"),
+                    telegramChatId = getOptStr(f, "telegramChatId")
                 )
             )
         }

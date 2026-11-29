@@ -26,6 +26,7 @@ import { useSelectedEndpoint } from "@/context/EndpointContext";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import {
   createSafeFirewallPolicy,
+  dispatchRemoteScreenLock,
   EndpointAlertRecord,
   subscribeEndpointAlerts,
 } from "@/lib/sentinelFirebaseRepo";
@@ -187,18 +188,30 @@ export default function DashboardHome() {
     if (!user?.uid || !selectedEndpoint) return;
     setBusyControl(true);
     try {
+      if (action === "lock_screen") {
+        const { policyId, unlockCaptureArmed } = await dispatchRemoteScreenLock({
+          ownerUid: user.uid,
+          endpointId: selectedEndpoint.endpointId,
+          reason: "Remote Screen Lock issued from SOC Overview",
+        });
+        toast({
+          title: "Screen Lock Command Queued",
+          description: unlockCaptureArmed
+            ? `Command ${policyId.slice(0, 14)} sent to ${selectedEndpoint.hostname} (3-photo unlock capture armed).`
+            : `Command ${policyId.slice(0, 14)} sent to ${selectedEndpoint.hostname}. Configure Telegram in Endpoint Manager to receive unlock photos.`,
+        });
+        return;
+      }
+
       const id = await createSafeFirewallPolicy({
         ownerUid: user.uid,
         endpointId: selectedEndpoint.endpointId,
         action,
-        reason:
-          action === "lock_screen"
-            ? "Remote Screen Lock issued from SOC Overview"
-            : "Manual telemetry refresh from SOC Overview",
+        reason: "Manual telemetry refresh from SOC Overview",
         ttlMinutes: 15,
       });
       toast({
-        title: action === "lock_screen" ? "Screen Lock Command Queued" : "Force Sync Queued",
+        title: "Force Sync Queued",
         description: `Command ${id.slice(0, 14)} sent to ${selectedEndpoint.hostname} (executes on next 15s poll).`,
       });
     } catch (err: unknown) {
@@ -313,6 +326,12 @@ export default function DashboardHome() {
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" asChild className="gap-1.5">
+                <Link to={`/dashboard/endpoints/${selectedEndpoint.endpointId}`}>
+                  Endpoint Manager
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </Link>
+              </Button>
               <Button
                 size="sm"
                 variant="outline"

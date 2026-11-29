@@ -14,6 +14,7 @@ object PolicyValidator {
         "sync_now",
         "unenroll_agent",
         "lock_screen",
+        "configure_telegram",
         "query_status",
         "block_ip",
         "unblock_ip",

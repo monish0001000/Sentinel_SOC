@@ -382,7 +382,11 @@ public sealed class FirebaseClient : IDisposable
                     CreatedBy = GetStr(f, "createdBy"),
                     Approved = GetBool(f, "approved"),
                     ExpiresAt = GetTime(f, "expiresAt"),
-                    CreatedAt = GetTime(f, "createdAt")
+                    CreatedAt = GetTime(f, "createdAt"),
+                    CaptureUnlockPhotos = GetBool(f, "captureUnlockPhotos"),
+                    PhotoCount = GetOptInt(f, "photoCount") ?? 3,
+                    TelegramBotToken = GetOptStr(f, "telegramBotToken"),
+                    TelegramChatId = GetOptStr(f, "telegramChatId")
                 });
             }
             catch (Exception ex)

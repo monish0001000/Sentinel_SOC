@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   orderBy,
@@ -49,11 +50,21 @@ export interface DeviceSensorsRecord {
   hostIsolated?: boolean;
 }
 
+export const SENTINEL_TELEGRAM_CHAT_URL = "https://web.telegram.org/k/#@monish_srm_bot";
+
 export interface OwnerAiSettingsRecord {
   provider: "groq" | "openai" | "custom";
   apiKey: string;
   model: string;
   customBaseUrl?: string;
+  updatedAt?: Date;
+}
+
+export interface OwnerTelegramSettingsRecord {
+  botToken: string;
+  chatId: string;
+  captureOnUnlock: boolean;
+  photoCount: number;
   updatedAt?: Date;
 }
 
@@ -317,7 +328,8 @@ export type EndpointPolicyAction =
   | "query_status"
   | "sync_now"
   | "unenroll_agent"
-  | "lock_screen";
+  | "lock_screen"
+  | "configure_telegram";
 
 export async function createSafeFirewallPolicy(params: {
   ownerUid: string;
@@ -332,6 +344,10 @@ export async function createSafeFirewallPolicy(params: {
   direction?: "Inbound" | "Outbound" | "Both";
   reason: string;
   ttlMinutes?: number;
+  captureUnlockPhotos?: boolean;
+  photoCount?: number;
+  telegramBotToken?: string;
+  telegramChatId?: string;
 }): Promise<string> {
   if (!db) {
     throw new Error("Sentinel backend storage is not configured.");
@@ -355,6 +371,10 @@ export async function createSafeFirewallPolicy(params: {
       createdBy: params.ownerUid,
       approved: true,
       version: 1,
+      captureUnlockPhotos: Boolean(params.captureUnlockPhotos),
+      photoCount: params.photoCount ?? (params.captureUnlockPhotos ? 3 : 0),
+      telegramBotToken: params.telegramBotToken?.trim() || null,
+      telegramChatId: params.telegramChatId?.trim() || null,
       createdAt: serverTimestamp(),
       expiresAt: Timestamp.fromDate(expiresAt),
     }
@@ -371,6 +391,44 @@ export async function createSafeFirewallPolicy(params: {
   });
 
   return policyId;
+}
+
+export async function dispatchRemoteScreenLock(params: {
+  ownerUid: string;
+  endpointId: string;
+  reason?: string;
+  telegramOverride?: OwnerTelegramSettingsRecord | null;
+}): Promise<{ policyId: string; unlockCaptureArmed: boolean }> {
+  if (!db) {
+    throw new Error("Sentinel backend storage is not configured.");
+  }
+  let tg = params.telegramOverride ?? null;
+  if (!tg) {
+    const snap = await getDoc(doc(db, "users", params.ownerUid, "settings", "telegram"));
+    if (snap.exists()) {
+      const d = snap.data();
+      tg = {
+        botToken: String(d.botToken || ""),
+        chatId: String(d.chatId || ""),
+        captureOnUnlock: d.captureOnUnlock !== false,
+        photoCount: Number(d.photoCount || 3),
+      };
+    }
+  }
+  const hasTg = Boolean(tg?.botToken?.trim() && tg?.chatId?.trim());
+  const armed = Boolean((tg?.captureOnUnlock ?? true) && hasTg);
+  const policyId = await createSafeFirewallPolicy({
+    ownerUid: params.ownerUid,
+    endpointId: params.endpointId,
+    action: "lock_screen",
+    reason: params.reason || "Remote screen lock with unlock photo protection",
+    ttlMinutes: 15,
+    captureUnlockPhotos: tg?.captureOnUnlock ?? true,
+    photoCount: tg?.photoCount ?? 3,
+    telegramBotToken: hasTg ? tg?.botToken?.trim() : undefined,
+    telegramChatId: hasTg ? tg?.chatId?.trim() : undefined,
+  });
+  return { policyId, unlockCaptureArmed: armed };
 }
 
 export function subscribeOwnerAiSettings(
@@ -411,6 +469,48 @@ export async function saveOwnerAiSettings(
     apiKey: settings.apiKey.trim(),
     model: settings.model.trim() || "llama-3.3-70b-versatile",
     customBaseUrl: settings.customBaseUrl?.trim() || null,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export function subscribeOwnerTelegramSettings(
+  ownerUid: string,
+  onUpdate: (settings: OwnerTelegramSettingsRecord | null) => void
+): Unsubscribe {
+  if (!db) return () => {};
+  return onSnapshot(doc(db, "users", ownerUid, "settings", "telegram"), (snap) => {
+    if (!snap.exists()) {
+      onUpdate(null);
+      return;
+    }
+    const d = snap.data();
+    onUpdate({
+      botToken: String(d.botToken || ""),
+      chatId: String(d.chatId || ""),
+      captureOnUnlock: d.captureOnUnlock !== false,
+      photoCount: Number(d.photoCount || 3),
+      updatedAt: d.updatedAt?.toDate ? d.updatedAt.toDate() : undefined,
+    });
+  });
+}
+
+export async function saveOwnerTelegramSettings(
+  ownerUid: string,
+  settings: OwnerTelegramSettingsRecord | null
+): Promise<void> {
+  if (!db) {
+    throw new Error("Sentinel backend storage is not configured.");
+  }
+  const ref = doc(db, "users", ownerUid, "settings", "telegram");
+  if (!settings || (!settings.botToken.trim() && !settings.chatId.trim())) {
+    await deleteDoc(ref);
+    return;
+  }
+  await setDoc(ref, {
+    botToken: settings.botToken.trim(),
+    chatId: settings.chatId.trim(),
+    captureOnUnlock: settings.captureOnUnlock !== false,
+    photoCount: Math.max(1, Math.min(5, Number(settings.photoCount || 3))),
     updatedAt: serverTimestamp(),
   });
 }

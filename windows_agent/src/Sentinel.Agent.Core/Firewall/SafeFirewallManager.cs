@@ -32,14 +32,16 @@ public sealed partial class SafeFirewallManager
         "query_status",
         "sync_now",
         "unenroll_agent",
-        "lock_screen"
+        "lock_screen",
+        "configure_telegram"
     };
 
     private static readonly HashSet<string> LifecycleOrTelemetryActions = new(StringComparer.Ordinal)
     {
         "sync_now",
         "unenroll_agent",
-        "lock_screen"
+        "lock_screen",
+        "configure_telegram"
     };
 
     [GeneratedRegex("^[A-Za-z0-9_.-]{1,64}$")]

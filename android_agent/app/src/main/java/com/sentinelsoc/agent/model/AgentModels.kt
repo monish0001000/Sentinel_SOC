@@ -17,7 +17,13 @@ data class AgentConfig(
     val ownerUid: String,
     val enrollmentToken: String?,
     val heartbeatIntervalSeconds: Long = 15L,
-    val historicalSampleIntervalSeconds: Long = 300L
+    val historicalSampleIntervalSeconds: Long = 300L,
+    val telegramBotToken: String? = null,
+    val telegramChatId: String? = null,
+    val captureOnUnlock: Boolean = true,
+    val armedUnlockCapture: Boolean = false,
+    val armedPolicyId: String? = null,
+    val armedPhotoCount: Int = 3
 )
 
 data class AgentIdentity(
@@ -98,7 +104,11 @@ data class FirewallPolicy(
     val reason: String,
     val createdBy: String,
     val approved: Boolean,
-    val expiresAtIso: String
+    val expiresAtIso: String,
+    val captureUnlockPhotos: Boolean = false,
+    val photoCount: Int = 3,
+    val telegramBotToken: String? = null,
+    val telegramChatId: String? = null
 )
 
 data class PolicyAck(

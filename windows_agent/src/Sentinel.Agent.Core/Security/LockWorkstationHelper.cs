@@ -1,4 +1,7 @@
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json;
 
 namespace Sentinel.Agent.Core.Security;
 
@@ -14,7 +17,12 @@ public static class LockWorkstationHelper
     private const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
     private const uint CREATE_NO_WINDOW = 0x08000000;
 
-    public static (bool Success, string Message) TryLockActiveSession()
+    public static (bool Success, string Message) TryLockActiveSession() =>
+        TryLockActiveSession(null, null);
+
+    public static (bool Success, string Message) TryLockActiveSession(
+        UnlockWatchJob? watchJob,
+        string? jobsDirectory)
     {
         if (!OperatingSystem.IsWindows())
             return (false, "Screen lock is only supported on Windows.");
@@ -71,7 +79,14 @@ public static class LockWorkstationHelper
 
                         CloseHandle(pi.hProcess);
                         CloseHandle(pi.hThread);
-                        return (true, $"Locked interactive Windows console session {sessionId}.");
+
+                        string watchNote = string.Empty;
+                        if (watchJob != null && !string.IsNullOrWhiteSpace(jobsDirectory))
+                        {
+                            watchNote = " " + LaunchUnlockWatchHelper(primaryToken, env, hasEnv, flags, watchJob, jobsDirectory);
+                        }
+
+                        return (true, $"Locked interactive Windows console session {sessionId}.{watchNote}");
                     }
                     finally
                     {
@@ -92,6 +107,85 @@ public static class LockWorkstationHelper
         {
             return (false, $"Screen lock exception: {ex.Message}");
         }
+    }
+
+    private static string LaunchUnlockWatchHelper(
+        IntPtr primaryToken,
+        IntPtr env,
+        bool hasEnv,
+        uint flags,
+        UnlockWatchJob watchJob,
+        string jobsDirectory)
+    {
+        try
+        {
+            var exePath = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+                return "Unlock camera watch skipped (executable path unavailable).";
+
+            using var id = new WindowsIdentity(primaryToken);
+            SecurityIdentifier? userSid = id.User;
+
+            EnsureInteractiveDirectoryAcl(jobsDirectory, userSid);
+            if (!string.IsNullOrWhiteSpace(watchJob.ResultsDirectory))
+                EnsureInteractiveDirectoryAcl(watchJob.ResultsDirectory, userSid);
+
+            var jobFile = Path.Combine(jobsDirectory, $"{watchJob.JobId}.json");
+            File.WriteAllText(jobFile, JsonSerializer.Serialize(watchJob));
+
+            if (userSid != null)
+            {
+                var fi = new FileInfo(jobFile);
+                var fSec = fi.GetAccessControl();
+                fSec.AddAccessRule(new FileSystemAccessRule(userSid, FileSystemRights.Modify | FileSystemRights.Delete, AccessControlType.Allow));
+                fi.SetAccessControl(fSec);
+            }
+
+            var si = new STARTUPINFO
+            {
+                cb = Marshal.SizeOf<STARTUPINFO>(),
+                lpDesktop = @"winsta0\default"
+            };
+            string cmd = $"\"{exePath}\" --unlock-watch --job \"{jobFile}\"";
+            if (!CreateProcessAsUser(
+                primaryToken,
+                null,
+                cmd,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                false,
+                flags,
+                hasEnv ? env : IntPtr.Zero,
+                Path.GetDirectoryName(exePath) ?? Environment.SystemDirectory,
+                ref si,
+                out var pi))
+            {
+                return $"Unlock camera watch launch warning (Win32 {Marshal.GetLastWin32Error()}).";
+            }
+
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            return $"Armed unlock camera watcher ({watchJob.PhotoCount} photos → Telegram).";
+        }
+        catch (Exception ex)
+        {
+            return $"Unlock camera watch warning: {ex.Message}";
+        }
+    }
+
+    private static void EnsureInteractiveDirectoryAcl(string path, SecurityIdentifier? userSid)
+    {
+        Directory.CreateDirectory(path);
+        if (userSid == null) return;
+        var di = new DirectoryInfo(path);
+        var sec = di.GetAccessControl();
+        sec.AddAccessRule(new FileSystemAccessRule(
+            userSid,
+            FileSystemRights.Modify | FileSystemRights.DeleteSubdirectoriesAndFiles,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        di.SetAccessControl(sec);
     }
 
     [DllImport("kernel32.dll")]

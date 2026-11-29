@@ -42,6 +42,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var logText: TextView
     private lateinit var btnLockAdmin: Button
     private lateinit var btnGrantLocation: Button
+    private lateinit var btnGrantCamera: Button
 
     private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -67,6 +68,15 @@ class MainActivity : AppCompatActivity() {
         refreshPermissionButtons()
     }
 
+    private val cameraPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        Toast.makeText(
+            this,
+            if (granted) "Camera permission granted for post-lock unlock alerts." else "Camera permission declined.",
+            Toast.LENGTH_SHORT
+        ).show()
+        refreshPermissionButtons()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -86,6 +96,7 @@ class MainActivity : AppCompatActivity() {
         logText = findViewById(R.id.textLogs)
         btnLockAdmin = findViewById(R.id.btnEnableLockAdmin)
         btnGrantLocation = findViewById(R.id.btnGrantLocation)
+        btnGrantCamera = findViewById(R.id.btnGrantCamera)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -109,6 +120,10 @@ class MainActivity : AppCompatActivity() {
             locationPermLauncher.launch(
                 arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
             )
+        }
+
+        btnGrantCamera.setOnClickListener {
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
         }
 
         findViewById<Button>(R.id.btnImportJson).setOnClickListener {
@@ -178,6 +193,9 @@ class MainActivity : AppCompatActivity() {
 
         val hasLoc = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         btnGrantLocation.text = if (hasLoc) "Location Granted ✓" else "Allow Location"
+
+        val hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        btnGrantCamera.text = if (hasCam) "Camera Ready ✓" else "Allow Camera (Unlock Capture)"
     }
 
     private fun validateBundleUi(): Boolean {

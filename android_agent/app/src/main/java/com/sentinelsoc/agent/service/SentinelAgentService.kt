@@ -1,18 +1,24 @@
 package com.sentinelsoc.agent.service
 
+import android.Manifest
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.app.admin.DevicePolicyManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.sentinelsoc.agent.MainActivity
 import com.sentinelsoc.agent.R
 import com.sentinelsoc.agent.collector.AndroidTelemetryCollector
@@ -23,6 +29,7 @@ import com.sentinelsoc.agent.model.PolicyAck
 import com.sentinelsoc.agent.model.SecurityAlert
 import com.sentinelsoc.agent.model.SystemTelemetrySnapshot
 import com.sentinelsoc.agent.policy.PolicyValidator
+import com.sentinelsoc.agent.security.TelegramUnlockCapture
 import com.sentinelsoc.agent.storage.DurableQueueDb
 import com.sentinelsoc.agent.storage.IdentityStore
 import com.sentinelsoc.agent.storage.QueueItemType
@@ -62,6 +69,17 @@ class SentinelAgentService : Service() {
     @Volatile
     private var forceSyncRequested = false
 
+    @Volatile
+    private var sawKeyguardLocked = false
+
+    private val unlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_USER_PRESENT) {
+                triggerArmedUnlockCaptureIfReady()
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         identityStore = IdentityStore(applicationContext)
@@ -69,6 +87,8 @@ class SentinelAgentService : Service() {
         collector = AndroidTelemetryCollector(applicationContext)
         collector.startSensorMonitors()
         createNotificationChannel()
+        val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
+        ContextCompat.registerReceiver(this, unlockReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -120,12 +140,91 @@ class SentinelAgentService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(unlockReceiver) }
         workerJob?.cancel()
         scope.cancel()
         collector.stopSensorMonitors()
         queueDb.close()
         AgentRuntimeState.update(running = false)
         super.onDestroy()
+    }
+
+    private fun triggerArmedUnlockCaptureIfReady() {
+        val cfg = identityStore.loadConfig() ?: return
+        if (!cfg.armedUnlockCapture) return
+        val token = cfg.telegramBotToken?.trim().orEmpty()
+        val chatId = cfg.telegramChatId?.trim().orEmpty()
+        val policyId = cfg.armedPolicyId ?: "lock_screen"
+        val count = cfg.armedPhotoCount.coerceIn(1, 5)
+        val identity = identityStore.loadIdentity() ?: return
+
+        // Disarm immediately so normal subsequent unlocks do not re-trigger
+        identityStore.saveConfig(cfg.copy(armedUnlockCapture = false, armedPolicyId = null))
+        sawKeyguardLocked = false
+
+        scope.launch(Dispatchers.IO) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                ContextCompat.checkSelfPermission(this@SentinelAgentService, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            ) {
+                runCatching {
+                    startForeground(
+                        NOTIF_ID,
+                        buildNotification("Sentinel SOC: capturing unlock security alert"),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                    )
+                }
+            }
+
+            try {
+                if (token.isBlank() || chatId.isBlank()) {
+                    AgentRuntimeState.log("Device unlocked after admin lock, but Telegram Bot credentials are not configured.")
+                    return@launch
+                }
+
+                val report = TelegramUnlockCapture.captureAndSendPhotos(
+                    context = applicationContext,
+                    botToken = token,
+                    chatId = chatId,
+                    hostname = Build.MODEL ?: "Android",
+                    endpointId = identity.endpointId,
+                    policyId = policyId,
+                    requestedCount = count
+                )
+                AgentRuntimeState.log("Unlock alert sent: ${report.photosSent}/${report.photosCaptured} photo(s) → Telegram.")
+
+                val nowIso = Instant.now().toString()
+                val alert = SecurityAlert(
+                    idempotencyKey = "unlock_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}",
+                    endpointId = identity.endpointId,
+                    ruleId = "DEVICE_UNLOCKED_AFTER_REMOTE_LOCK",
+                    ruleVersion = "1.2.0",
+                    severity = "high",
+                    eventTimeIso = nowIso,
+                    reason = "Android device unlocked after admin lock ($policyId). Captured ${report.photosCaptured}/$count photo(s); sent ${report.photosSent} to Telegram.",
+                    confidenceNotes = "Observed ACTION_USER_PRESENT / keyguard unlock transition after remote lock.",
+                    enforced = true,
+                    status = "open",
+                    evidence = mapOf(
+                        "policyId" to policyId,
+                        "photosCaptured" to report.photosCaptured.toString(),
+                        "photosSentToTelegram" to report.photosSent.toString(),
+                        "details" to report.message.take(400)
+                    )
+                )
+                queueDb.enqueue(QueueItemType.ALERT, alert.idempotencyKey, serializeAlert(alert))
+                forceSyncRequested = true
+            } finally {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    runCatching {
+                        startForeground(
+                            NOTIF_ID,
+                            buildNotification("Sentinel SOC active — monitoring device"),
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun pushSnapshotToUi(snap: SystemTelemetrySnapshot, pending: Int, statusText: String) {
@@ -261,6 +360,17 @@ class SentinelAgentService : Service() {
             val totalWait = config.heartbeatIntervalSeconds * 1000L
             var waited = 0L
             while (scope.isActive && waited < totalWait && !forceSyncRequested) {
+                val cfgNow = identityStore.loadConfig()
+                if (cfgNow?.armedUnlockCapture == true) {
+                    val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                    if (km != null) {
+                        if (km.isKeyguardLocked) {
+                            sawKeyguardLocked = true
+                        } else if (sawKeyguardLocked) {
+                            triggerArmedUnlockCaptureIfReady()
+                        }
+                    }
+                }
                 delay(stepMs)
                 waited += stepMs
             }
@@ -327,18 +437,76 @@ class SentinelAgentService : Service() {
                             acknowledgedAtIso = Instant.now().toString()
                         )
                     }
-                    "lock_screen" -> {
-                        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
-                        val adminComp = ComponentName(this, SentinelDeviceAdminReceiver::class.java)
-                        if (dpm != null && dpm.isAdminActive(adminComp)) {
-                            dpm.lockNow()
-                            AgentRuntimeState.log("Remote screen lock executed.")
+                    "configure_telegram" -> {
+                        val currentCfg = identityStore.loadConfig()
+                        val tok = pol.telegramBotToken?.trim()
+                        val chat = pol.telegramChatId?.trim()
+                        if (currentCfg != null && !tok.isNullOrBlank() && !chat.isNullOrBlank()) {
+                            identityStore.saveConfig(
+                                currentCfg.copy(
+                                    telegramBotToken = tok,
+                                    telegramChatId = chat,
+                                    captureOnUnlock = pol.captureUnlockPhotos || currentCfg.captureOnUnlock,
+                                    armedPhotoCount = pol.photoCount.coerceIn(1, 5)
+                                )
+                            )
                             PolicyAck(
                                 ackId = "${pol.policyId}_applied",
                                 policyId = pol.policyId,
                                 endpointId = identity.endpointId,
                                 state = "applied",
-                                message = "Android device screen locked immediately via DevicePolicyManager.",
+                                message = "Android Telegram unlock alert settings saved privately.",
+                                acknowledgedAtIso = Instant.now().toString()
+                            )
+                        } else {
+                            PolicyAck(
+                                ackId = "${pol.policyId}_rejected",
+                                policyId = pol.policyId,
+                                endpointId = identity.endpointId,
+                                state = "rejected",
+                                message = "Telegram Bot Token and Chat ID are required.",
+                                acknowledgedAtIso = Instant.now().toString()
+                            )
+                        }
+                    }
+                    "lock_screen" -> {
+                        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+                        val adminComp = ComponentName(this, SentinelDeviceAdminReceiver::class.java)
+                        if (dpm != null && dpm.isAdminActive(adminComp)) {
+                            val currentCfg = identityStore.loadConfig()
+                            val tok = pol.telegramBotToken?.trim()?.takeIf { it.isNotBlank() } ?: currentCfg?.telegramBotToken
+                            val chat = pol.telegramChatId?.trim()?.takeIf { it.isNotBlank() } ?: currentCfg?.telegramChatId
+                            val captureEnabled = (pol.captureUnlockPhotos || (currentCfg?.captureOnUnlock == true)) &&
+                                !tok.isNullOrBlank() && !chat.isNullOrBlank()
+
+                            if (currentCfg != null) {
+                                identityStore.saveConfig(
+                                    currentCfg.copy(
+                                        telegramBotToken = tok,
+                                        telegramChatId = chat,
+                                        captureOnUnlock = captureEnabled || currentCfg.captureOnUnlock,
+                                        armedUnlockCapture = captureEnabled,
+                                        armedPolicyId = if (captureEnabled) pol.policyId else null,
+                                        armedPhotoCount = pol.photoCount.coerceIn(1, 5)
+                                    )
+                                )
+                            }
+                            sawKeyguardLocked = false
+                            dpm.lockNow()
+                            AgentRuntimeState.log(
+                                if (captureEnabled) "Remote screen lock executed; armed 3-photo Telegram capture on unlock."
+                                else "Remote screen lock executed."
+                            )
+                            PolicyAck(
+                                ackId = "${pol.policyId}_applied",
+                                policyId = pol.policyId,
+                                endpointId = identity.endpointId,
+                                state = "applied",
+                                message = if (captureEnabled) {
+                                    "Android device locked via DevicePolicyManager. Armed unlock camera capture (${pol.photoCount.coerceIn(1, 5)} photos → Telegram)."
+                                } else {
+                                    "Android device screen locked immediately via DevicePolicyManager."
+                                },
                                 acknowledgedAtIso = Instant.now().toString()
                             )
                         } else {

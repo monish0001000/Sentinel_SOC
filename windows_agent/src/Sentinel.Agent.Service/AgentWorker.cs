@@ -100,6 +100,9 @@ public sealed class AgentWorker : BackgroundService
                     }
                 }
 
+                // Ingest completed post-lock unlock camera alerts from interactive desktop watcher
+                IngestUnlockWatchResults(identity.EndpointId, queueStore);
+
                 // Periodic historical telemetry sample (e.g., every 5 minutes)
                 if ((now - lastHistorical).TotalSeconds >= config.HistoricalSampleIntervalSeconds)
                 {
@@ -278,7 +281,7 @@ public sealed class AgentWorker : BackgroundService
         {
             if (_processedPolicies.Contains(policy.PolicyId)) continue;
 
-            if (policy.Action is "sync_now" or "unenroll_agent" or "lock_screen")
+            if (policy.Action is "sync_now" or "unenroll_agent" or "lock_screen" or "configure_telegram")
             {
                 var (valid, reason) = firewallManager.ValidatePolicy(policy, identity.EndpointId);
                 PolicyAck ack;
@@ -313,9 +316,71 @@ public sealed class AgentWorker : BackgroundService
                         AcknowledgedAt = DateTimeOffset.UtcNow
                     };
                 }
+                else if (policy.Action == "configure_telegram")
+                {
+                    if (!string.IsNullOrWhiteSpace(policy.TelegramBotToken) && !string.IsNullOrWhiteSpace(policy.TelegramChatId))
+                    {
+                        identity.TelegramBotToken = policy.TelegramBotToken.Trim();
+                        identity.TelegramChatId = policy.TelegramChatId.Trim();
+                        identity.CaptureUnlockPhotos = policy.CaptureUnlockPhotos;
+                        identityStore.Save(identity);
+                        ack = new PolicyAck
+                        {
+                            AckId = $"{policy.PolicyId}_applied",
+                            PolicyId = policy.PolicyId,
+                            EndpointId = identity.EndpointId,
+                            State = "applied",
+                            Message = $"Telegram unlock alert settings saved cleanly inside DPAPI storage (captureOnUnlock={identity.CaptureUnlockPhotos}).",
+                            AcknowledgedAt = DateTimeOffset.UtcNow
+                        };
+                    }
+                    else
+                    {
+                        ack = new PolicyAck
+                        {
+                            AckId = $"{policy.PolicyId}_rejected",
+                            PolicyId = policy.PolicyId,
+                            EndpointId = identity.EndpointId,
+                            State = "rejected",
+                            Message = "Telegram Bot Token and Chat ID are required.",
+                            AcknowledgedAt = DateTimeOffset.UtcNow
+                        };
+                    }
+                }
                 else if (policy.Action == "lock_screen")
                 {
-                    var (locked, lockMsg) = LockWorkstationHelper.TryLockActiveSession();
+                    if (!string.IsNullOrWhiteSpace(policy.TelegramBotToken) && !string.IsNullOrWhiteSpace(policy.TelegramChatId))
+                    {
+                        identity.TelegramBotToken = policy.TelegramBotToken.Trim();
+                        identity.TelegramChatId = policy.TelegramChatId.Trim();
+                        identity.CaptureUnlockPhotos = policy.CaptureUnlockPhotos;
+                        identityStore.Save(identity);
+                    }
+
+                    var tokenToUse = !string.IsNullOrWhiteSpace(policy.TelegramBotToken) ? policy.TelegramBotToken : identity.TelegramBotToken;
+                    var chatToUse = !string.IsNullOrWhiteSpace(policy.TelegramChatId) ? policy.TelegramChatId : identity.TelegramChatId;
+                    var shouldCapture = policy.CaptureUnlockPhotos || identity.CaptureUnlockPhotos;
+
+                    UnlockWatchJob? watchJob = null;
+                    string? jobsDir = null;
+                    if (shouldCapture && !string.IsNullOrWhiteSpace(tokenToUse) && !string.IsNullOrWhiteSpace(chatToUse))
+                    {
+                        jobsDir = Path.Combine(_dataDir, "unlock_jobs");
+                        watchJob = new UnlockWatchJob
+                        {
+                            JobId = $"job_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}_{Guid.NewGuid():N}"[..24],
+                            EndpointId = identity.EndpointId,
+                            Hostname = Environment.MachineName,
+                            PolicyId = policy.PolicyId,
+                            TelegramBotToken = tokenToUse.Trim(),
+                            TelegramChatId = chatToUse.Trim(),
+                            PhotoCount = Math.Clamp(policy.PhotoCount <= 0 ? 3 : policy.PhotoCount, 1, 5),
+                            ResultsDirectory = Path.Combine(_dataDir, "unlock_results"),
+                            CreatedAtUtc = DateTimeOffset.UtcNow
+                        };
+                    }
+
+                    var (locked, lockMsg) = LockWorkstationHelper.TryLockActiveSession(watchJob, jobsDir);
                     ack = new PolicyAck
                     {
                         AckId = $"{policy.PolicyId}_{(locked ? "applied" : "failed")}",
@@ -374,6 +439,56 @@ public sealed class AgentWorker : BackgroundService
             }
         }
         return false;
+    }
+
+    private void IngestUnlockWatchResults(string endpointId, DurableQueueStore queueStore)
+    {
+        try
+        {
+            var resultsDir = Path.Combine(_dataDir, "unlock_results");
+            if (!Directory.Exists(resultsDir)) return;
+
+            foreach (var file in Directory.GetFiles(resultsDir, "*.json"))
+            {
+                try
+                {
+                    var json = File.ReadAllText(file);
+                    File.Delete(file);
+                    var res = JsonSerializer.Deserialize<UnlockWatchResult>(json);
+                    if (res == null) continue;
+
+                    var alert = new SecurityAlert
+                    {
+                        IdempotencyKey = res.AlertId,
+                        EndpointId = endpointId,
+                        RuleId = "DEVICE_UNLOCKED_AFTER_REMOTE_LOCK",
+                        RuleVersion = "1.2.0",
+                        Severity = "high",
+                        EventTime = res.UnlockedAtUtc,
+                        Reason = $"Device unlocked after admin remote lock ({res.PolicyId}). Captured {res.PhotosCaptured}/{res.PhotosRequested} camera photos; sent {res.PhotosSentToTelegram} to Telegram.",
+                        ConfidenceNotes = "Detected Winlogon -> Default desktop session transition after admin lock_screen command.",
+                        Enforced = true,
+                        Status = "open",
+                        Evidence = new Dictionary<string, string>
+                        {
+                            ["policyId"] = res.PolicyId,
+                            ["photosCaptured"] = res.PhotosCaptured.ToString(),
+                            ["photosSentToTelegram"] = res.PhotosSentToTelegram.ToString(),
+                            ["details"] = res.DiagnosticMessage
+                        }
+                    };
+                    queueStore.Enqueue(QueueItemType.Alert, alert.IdempotencyKey, JsonSerializer.Serialize(alert));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Skipping unreadable unlock result file {File}", file);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not scan unlock_results directory");
+        }
     }
 
     private AgentConfig? LoadConfig()

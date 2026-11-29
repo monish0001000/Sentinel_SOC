@@ -151,7 +151,8 @@ service cloud.firestore {
               'enable_rule', 'disable_rule',
               'enable_firewall_profile',
               'isolate_host', 'unisolate_host',
-              'query_status', 'sync_now', 'unenroll_agent', 'lock_screen'
+              'query_status', 'sync_now', 'unenroll_agent', 'lock_screen',
+              'configure_telegram'
             ]
             && request.resource.data.createdBy == uid
             && request.resource.data.expiresAt is timestamp

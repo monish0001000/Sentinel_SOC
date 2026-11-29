@@ -20,6 +20,12 @@ class IdentityStore(context: Context) {
             if (config.enrollmentToken != null) put("enrollmentToken", config.enrollmentToken)
             put("heartbeatIntervalSeconds", config.heartbeatIntervalSeconds)
             put("historicalSampleIntervalSeconds", config.historicalSampleIntervalSeconds)
+            if (!config.telegramBotToken.isNullOrBlank()) put("telegramBotToken", config.telegramBotToken)
+            if (!config.telegramChatId.isNullOrBlank()) put("telegramChatId", config.telegramChatId)
+            put("captureOnUnlock", config.captureOnUnlock)
+            put("armedUnlockCapture", config.armedUnlockCapture)
+            if (!config.armedPolicyId.isNullOrBlank()) put("armedPolicyId", config.armedPolicyId)
+            put("armedPhotoCount", config.armedPhotoCount)
         }
         configFile.writeText(obj.toString(2))
     }
@@ -39,7 +45,13 @@ class IdentityStore(context: Context) {
                 ownerUid = ownerUid,
                 enrollmentToken = obj.optString("enrollmentToken", "").takeIf { it.isNotBlank() },
                 heartbeatIntervalSeconds = obj.optLong("heartbeatIntervalSeconds", 15L),
-                historicalSampleIntervalSeconds = obj.optLong("historicalSampleIntervalSeconds", 300L)
+                historicalSampleIntervalSeconds = obj.optLong("historicalSampleIntervalSeconds", 300L),
+                telegramBotToken = obj.optString("telegramBotToken", "").takeIf { it.isNotBlank() },
+                telegramChatId = obj.optString("telegramChatId", "").takeIf { it.isNotBlank() },
+                captureOnUnlock = obj.optBoolean("captureOnUnlock", true),
+                armedUnlockCapture = obj.optBoolean("armedUnlockCapture", false),
+                armedPolicyId = obj.optString("armedPolicyId", "").takeIf { it.isNotBlank() },
+                armedPhotoCount = obj.optInt("armedPhotoCount", 3)
             )
         }.getOrNull()
     }
