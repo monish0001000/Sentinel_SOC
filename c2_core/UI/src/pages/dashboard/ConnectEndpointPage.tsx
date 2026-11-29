@@ -27,27 +27,27 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
 const WINDOWS_RELEASE = {
-  version: "1.4.0",
-  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, NEX Desktop Kiosk + Updater)",
+  version: "1.4.1",
+  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, NEX Desktop Kiosk + Screen Monitor)",
   fileName: "SentinelAgentSetup.exe",
-  fileSize: "193.2 MB (202,563,793 bytes)",
-  sha256: "8d1cbdf8ed18bbf9238909b232c926c87e8d4695be8437971ee8aa50804ed586",
+  fileSize: "193.2 MB (202,597,762 bytes)",
+  sha256: "532a075919831c841177a050077063b35ac727bf314185a85c8460ef12a801c3",
   downloadUrl:
     import.meta.env.VITE_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.4.0/SentinelAgentSetup.exe",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.4.0",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.4.1/SentinelAgentSetup.exe",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.4.1",
 };
 
 const ANDROID_RELEASE = {
-  version: "1.4.0",
-  compatibility: "Android 8.0+ (Personal Phone NEX Launcher, App Icons, Self-Updater & Lock)",
+  version: "1.4.1",
+  compatibility: "Android 8.0+ (Personal Phone NEX Launcher, MediaProjection Monitor & Lock)",
   fileName: "SentinelAgent.apk",
-  fileSize: "4.5 MB (4,745,850 bytes)",
-  sha256: "64bf78045cb2e310430545a1c2ded99669125ebedcb381d7e35daf32be82c58c",
+  fileSize: "4.5 MB (4,755,834 bytes)",
+  sha256: "343be6c3794dcc9e2dd33028b176a7b278bc9e97b60672e72c2920f21956cc75",
   downloadUrl:
     import.meta.env.VITE_ANDROID_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.4.0/SentinelAgent.apk",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.4.0",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.4.1/SentinelAgent.apk",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.4.1",
 };
 
 const ConnectEndpointPage = () => {

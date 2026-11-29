@@ -37,8 +37,8 @@ export const ReleasesPage = () => {
   }>({ windows: null, android: null });
 
   const [formPlatform, setFormPlatform] = useState<"windows" | "android">("windows");
-  const [version, setVersion] = useState("1.4.0");
-  const [buildNumber, setBuildNumber] = useState("140");
+  const [version, setVersion] = useState("1.4.1");
+  const [buildNumber, setBuildNumber] = useState("141");
   const [fileName, setFileName] = useState("SentinelAgentSetup.exe");
   const [fileSizeBytes, setFileSizeBytes] = useState("0");
   const [fileSizeLabel, setFileSizeLabel] = useState("");
@@ -60,7 +60,7 @@ export const ReleasesPage = () => {
     const existing = formPlatform === "windows" ? releases.windows : releases.android;
     if (existing) {
       setVersion(existing.version);
-      setBuildNumber(String(existing.buildNumber || 140));
+      setBuildNumber(String(existing.buildNumber || 141));
       setFileName(existing.fileName);
       setFileSizeBytes(String(existing.fileSizeBytes || 0));
       setFileSizeLabel(existing.fileSizeLabel);
@@ -70,25 +70,25 @@ export const ReleasesPage = () => {
       setReleaseNotes(existing.releaseNotes);
     } else {
       const isWin = formPlatform === "windows";
-      setVersion("1.4.0");
-      setBuildNumber("140");
+      setVersion("1.4.1");
+      setBuildNumber("141");
       setFileName(isWin ? "SentinelAgentSetup.exe" : "SentinelAgent.apk");
-      setFileSizeBytes(isWin ? "202563793" : "4745850");
-      setFileSizeLabel(isWin ? "193.2 MB (202,563,793 bytes)" : "4.5 MB (4,745,850 bytes)");
+      setFileSizeBytes(isWin ? "202597762" : "4755834");
+      setFileSizeLabel(isWin ? "193.2 MB (202,597,762 bytes)" : "4.5 MB (4,755,834 bytes)");
       setSha256(
         isWin
-          ? "8d1cbdf8ed18bbf9238909b232c926c87e8d4695be8437971ee8aa50804ed586"
-          : "64bf78045cb2e310430545a1c2ded99669125ebedcb381d7e35daf32be82c58c"
+          ? "532a075919831c841177a050077063b35ac727bf314185a85c8460ef12a801c3"
+          : "343be6c3794dcc9e2dd33028b176a7b278bc9e97b60672e72c2920f21956cc75"
       );
       setSignatureInfo(
         isWin
-          ? "SHA-256 Verified · CI Build v1.4.0"
-          : "APK v2/v3 Signed · SHA-256 Verified · CI Build v1.4.0"
+          ? "SHA-256 Verified · CI Build v1.4.1"
+          : "APK v2/v3 Signed · SHA-256 Verified · CI Build v1.4.1"
       );
       setDownloadUrl(
         isWin
-          ? "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.4.0/SentinelAgentSetup.exe"
-          : "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.4.0/SentinelAgent.apk"
+          ? "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.4.1/SentinelAgentSetup.exe"
+          : "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.4.1/SentinelAgent.apk"
       );
     }
   }, [formPlatform, releases.windows, releases.android]);
