@@ -29,27 +29,27 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
 const WINDOWS_RELEASE = {
-  version: "1.2.0",
-  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8)",
+  version: "1.3.0",
+  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, v1.3 Detection/FIM)",
   fileName: "SentinelAgentSetup.exe",
-  fileSize: "117.1 MB (122,766,927 bytes)",
-  sha256: "a23e28b25bbb69f9fa597d73e0a4656572cac2751f46e43cf4ecf0b136c01e02",
+  fileSize: "117.1 MB (122,802,830 bytes)",
+  sha256: "5d4db33b2f9e6d149c2c71d0b0eb26c0b1ec10ce5cfc3b36a0923eb639baaaa2",
   downloadUrl:
     import.meta.env.VITE_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.2.0/SentinelAgentSetup.exe",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.2.0",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.3.0/SentinelAgentSetup.exe",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.3.0",
 };
 
 const ANDROID_RELEASE = {
-  version: "1.2.0",
-  compatibility: "Android 8.0+ (Light UI, Sensors, Lock + 3-Photo Unlock Alerts)",
+  version: "1.3.0",
+  compatibility: "Android 8.0+ (Light UI, Process Tree, FIM, Unlock Photos + Lock)",
   fileName: "SentinelAgent.apk",
-  fileSize: "4.5 MB (4,692,662 bytes)",
-  sha256: "b841de383258ae6278ad4524f28ae142c727fbcebfbb8b022722bbc54f9f7630",
+  fileSize: "4.5 MB (4,701,006 bytes)",
+  sha256: "e450a0a6fb8b37fa6065ac30d6e2c7fa4d67fe40e81fe5b86e5cf6abd8f4606d",
   downloadUrl:
     import.meta.env.VITE_ANDROID_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.2.0/SentinelAgent.apk",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.2.0",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.3.0/SentinelAgent.apk",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.3.0",
 };
 
 const ConnectEndpointPage = () => {
