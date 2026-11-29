@@ -23,7 +23,10 @@ import android.os.StatFs
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import com.sentinelsoc.agent.model.FimChangeRecord
+import com.sentinelsoc.agent.model.FimSummary
 import com.sentinelsoc.agent.model.NetworkConnectionSummary
+import com.sentinelsoc.agent.model.ProcessNodeSummary
 import com.sentinelsoc.agent.model.SecurityAlert
 import com.sentinelsoc.agent.model.SystemTelemetrySnapshot
 import java.io.File
@@ -44,6 +47,8 @@ class AndroidTelemetryCollector(private val context: Context) {
 
     private val dnsCache = ConcurrentHashMap<String, String>()
     private val activeCameras = ConcurrentHashMap.newKeySet<String>()
+    private val fimBaselines = ConcurrentHashMap<String, String>()
+    private val fimRecentChanges = mutableListOf<FimChangeRecord>()
     private var sensorThread: HandlerThread? = null
     private var cameraCallback: CameraManager.AvailabilityCallback? = null
 
@@ -93,6 +98,8 @@ class AndroidTelemetryCollector(private val context: Context) {
         val micInUse = isMicrophoneActive()
         val locationText = readLocationState()
         val connections = if (includeConnections) collectTcpConnections() else emptyList()
+        val processTree = collectVisibleProcessTree()
+        val fimSummary = buildFimSummary()
 
         val manufacturer = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
         val model = Build.MODEL
@@ -115,7 +122,7 @@ class AndroidTelemetryCollector(private val context: Context) {
             diskPercent = diskPct,
             diskFreeGb = diskFreeGb,
             diskTotalGb = diskTotalGb,
-            processCount = countVisibleProcesses(),
+            processCount = processTree.size.coerceAtLeast(countVisibleProcesses()),
             firewallEnabled = vpnActive,
             batteryPercent = batPct,
             isCharging = isCharging,
@@ -129,13 +136,78 @@ class AndroidTelemetryCollector(private val context: Context) {
             hostIsolated = false,
             activeConnections = connections,
             networkTxBytesPerSec = txRate,
-            networkRxBytesPerSec = rxRate
+            networkRxBytesPerSec = rxRate,
+            processTree = processTree,
+            fimSummary = fimSummary
         )
     }
 
-    fun checkSecurityPosture(endpointId: String): List<SecurityAlert> {
+    fun checkSecurityPosture(endpointId: String, snap: SystemTelemetrySnapshot? = null): List<SecurityAlert> {
         val alerts = mutableListOf<SecurityAlert>()
         val now = Instant.now()
+
+        // 1. Check critical Android system integrity paths (hosts + agent APK)
+        val integrityFiles = listOf("/system/etc/hosts", context.applicationInfo.sourceDir)
+        integrityFiles.forEach { path ->
+            val file = File(path)
+            if (file.exists() && file.canRead() && file.length() <= 50 * 1024 * 1024) {
+                val digest = computeFileSha256(file)
+                if (digest.isNotEmpty()) {
+                    val prev = fimBaselines.put(path, digest)
+                    if (prev != null && prev != digest) {
+                        val rec = FimChangeRecord(path, "modified", prev, digest, file.length(), now.toString())
+                        synchronized(fimRecentChanges) {
+                            fimRecentChanges.add(0, rec)
+                            if (fimRecentChanges.size > 15) fimRecentChanges.removeAt(fimRecentChanges.lastIndex)
+                        }
+                        alerts.add(
+                            SecurityAlert(
+                                idempotencyKey = "android_fim_${digest.take(16)}_${now.epochSecond}",
+                                endpointId = endpointId,
+                                ruleId = "FIM-HASH-CHANGED",
+                                ruleVersion = "1.3.0",
+                                severity = "high",
+                                eventTimeIso = now.toString(),
+                                reason = "Android integrity hash changed for ${file.name}.",
+                                confidenceNotes = "Cryptographic SHA-256 mismatch against baseline.",
+                                evidence = mapOf(
+                                    "filePath" to path,
+                                    "previousSha256" to prev,
+                                    "currentSha256" to digest
+                                )
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. C2 socket detection across real /proc/net/tcp entries
+        val c2Ports = setOf(4444, 1337, 31337, 9001, 9050, 6667, 5555)
+        snap?.activeConnections?.forEach { conn ->
+            if (conn.state.equals("Established", ignoreCase = true) &&
+                conn.remoteAddress !in setOf("127.0.0.1", "::1", "0.0.0.0") &&
+                conn.remotePort in c2Ports
+            ) {
+                alerts.add(
+                    SecurityAlert(
+                        idempotencyKey = "android_c2_${conn.processId}_${conn.remotePort}_${now.epochSecond / 600}",
+                        endpointId = endpointId,
+                        ruleId = "NET-C2-PORT-EXFIL",
+                        ruleVersion = "1.3.0",
+                        severity = "high",
+                        eventTimeIso = now.toString(),
+                        reason = "Android package '${conn.processName}' connected to high-risk port ${conn.remoteAddress}:${conn.remotePort}.",
+                        confidenceNotes = "Observed in /proc/net/tcp Established state (MITRE T1571).",
+                        evidence = mapOf(
+                            "processName" to conn.processName,
+                            "remoteAddress" to conn.remoteAddress,
+                            "remotePort" to conn.remotePort.toString()
+                        )
+                    )
+                )
+            }
+        }
 
         val adbEnabled = runCatching {
             Settings.Global.getInt(context.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
@@ -380,6 +452,74 @@ class AndroidTelemetryCollector(private val context: Context) {
             dnsCache[ip] = resolved
         }
         return resolved
+    }
+
+    private fun collectVisibleProcessTree(): List<ProcessNodeSummary> {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return emptyList()
+        val running = am.runningAppProcesses ?: return emptyList()
+        val list = mutableListOf<ProcessNodeSummary>()
+        list.add(
+            ProcessNodeSummary(
+                pid = 1,
+                parentPid = 0,
+                name = "zygote / init",
+                parentName = "",
+                executablePath = "/system/bin/app_process",
+                commandLine = "Android System Root",
+                sessionId = 0,
+                memoryMb = 0L,
+                riskLevel = "clean",
+                riskReason = ""
+            )
+        )
+        running.take(55).forEach { p ->
+            val role = when (p.importance) {
+                ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND -> "foreground"
+                ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE -> "foreground_service"
+                ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE -> "service"
+                else -> "background"
+            }
+            list.add(
+                ProcessNodeSummary(
+                    pid = p.pid,
+                    parentPid = 1,
+                    name = p.processName,
+                    parentName = "zygote / init",
+                    executablePath = p.pkgList?.firstOrNull() ?: p.processName,
+                    commandLine = "uid=${p.uid} role=$role",
+                    sessionId = p.uid,
+                    memoryMb = 0L,
+                    riskLevel = "clean",
+                    riskReason = ""
+                )
+            )
+        }
+        return list
+    }
+
+    private fun buildFimSummary(): FimSummary {
+        val recentCopy = synchronized(fimRecentChanges) { fimRecentChanges.toList() }
+        return FimSummary(
+            monitoredDirectories = listOf("/system/etc/hosts", context.applicationInfo.sourceDir),
+            trackedFileCount = fimBaselines.size,
+            lastScanIso = Instant.now().toString(),
+            driftCount = recentCopy.size,
+            recentChanges = recentCopy
+        )
+    }
+
+    private fun computeFileSha256(file: File): String {
+        return runCatching {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(8192)
+                var read: Int
+                while (input.read(buf).also { read = it } > 0) {
+                    md.update(buf, 0, read)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        }.getOrDefault("")
     }
 
     private fun computeApkIntegrityDigest(): String {

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Sentinel.Agent.Core.Collectors;
+using Sentinel.Agent.Core.Detection;
 using Sentinel.Agent.Core.Firebase;
 using Sentinel.Agent.Core.Firewall;
 using Sentinel.Agent.Core.Models;
@@ -75,30 +76,42 @@ public sealed class AgentWorker : BackgroundService
         var lastFimScan = DateTimeOffset.MinValue;
         var nextSyncAllowedAt = DateTimeOffset.MinValue;
 
+        // Run initial fast FIM baseline scan immediately on service startup
+        var effectiveFimDirs = config.GetEffectiveFimDirectories();
+        foreach (var fimAlert in fimMonitor.ScanConfiguredDirectories(identity.EndpointId, effectiveFimDirs))
+        {
+            queueStore.Enqueue(QueueItemType.Alert, fimAlert.IdempotencyKey, JsonSerializer.Serialize(fimAlert));
+        }
+
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 var now = DateTimeOffset.UtcNow;
-                var snapshot = telemetryCollector.Collect(identity.EndpointId);
+                var snapshot = telemetryCollector.Collect(identity.EndpointId, true, secMonitor.SuspiciousTempDirs);
                 snapshot.HostIsolated = firewallManager.IsHostIsolated;
 
-                // Check suspicious temp processes deterministically
-                foreach (var alert in secMonitor.ScanSuspiciousTempProcesses())
+                // Advanced Detection Engine v1.3: LOTL parent->child, obfuscated cmdlines, temp exec, suspicious C2 sockets
+                foreach (var alert in DetectionEngine.EvaluateProcessesAndConnections(
+                    identity.EndpointId, snapshot.ProcessTree, snapshot.ActiveConnections, secMonitor.SuspiciousTempDirs))
                 {
                     queueStore.Enqueue(QueueItemType.Alert, alert.IdempotencyKey, JsonSerializer.Serialize(alert));
                 }
 
-                // Periodic incremental FIM on configured directories only
-                if (config.FimMonitoredDirectories.Count > 0 &&
+                // Periodic incremental FIM on effective monitored directories
+                effectiveFimDirs = config.GetEffectiveFimDirectories();
+                if (effectiveFimDirs.Count > 0 &&
                     (now - lastFimScan).TotalSeconds >= config.FimScanIntervalSeconds)
                 {
                     lastFimScan = now;
-                    foreach (var fimAlert in fimMonitor.ScanConfiguredDirectories(identity.EndpointId, config.FimMonitoredDirectories))
+                    foreach (var fimAlert in fimMonitor.ScanConfiguredDirectories(identity.EndpointId, effectiveFimDirs))
                     {
                         queueStore.Enqueue(QueueItemType.Alert, fimAlert.IdempotencyKey, JsonSerializer.Serialize(fimAlert));
                     }
                 }
+
+                snapshot.FimSummary = fimMonitor.LastSummary;
+                snapshot.LoginEvents = secMonitor.GetRecentLoginEvents();
 
                 // Ingest completed post-lock unlock camera alerts from interactive desktop watcher
                 IngestUnlockWatchResults(identity.EndpointId, queueStore);
@@ -127,7 +140,7 @@ public sealed class AgentWorker : BackgroundService
 
                         // 3. Poll & evaluate desired firewall / control policies
                         var unenrollRequested = await PollAndApplyPoliciesAsync(
-                            firebase, firewallManager, telemetryCollector, identityStore,
+                            firebase, firewallManager, telemetryCollector, fimMonitor, secMonitor, identityStore,
                             identity, idToken, queueStore, config, stoppingToken);
                         if (unenrollRequested)
                         {
@@ -269,6 +282,8 @@ public sealed class AgentWorker : BackgroundService
         FirebaseClient firebase,
         SafeFirewallManager firewallManager,
         SystemTelemetryCollector telemetryCollector,
+        FileIntegrityMonitor fimMonitor,
+        SecurityEventMonitor secMonitor,
         DpapiIdentityStore identityStore,
         AgentIdentity identity,
         string idToken,
@@ -281,7 +296,7 @@ public sealed class AgentWorker : BackgroundService
         {
             if (_processedPolicies.Contains(policy.PolicyId)) continue;
 
-            if (policy.Action is "sync_now" or "unenroll_agent" or "lock_screen" or "configure_telegram")
+            if (policy.Action is "sync_now" or "unenroll_agent" or "lock_screen" or "configure_telegram" or "run_fim_scan" or "update_fim_paths")
             {
                 var (valid, reason) = firewallManager.ValidatePolicy(policy, identity.EndpointId);
                 PolicyAck ack;
@@ -300,10 +315,44 @@ public sealed class AgentWorker : BackgroundService
                         AcknowledgedAt = DateTimeOffset.UtcNow
                     };
                 }
+                else if (policy.Action == "run_fim_scan" || policy.Action == "update_fim_paths")
+                {
+                    if (policy.Action == "update_fim_paths" && policy.TargetPaths.Count > 0)
+                    {
+                        config.FimMonitoredDirectories = policy.TargetPaths
+                            .Where(p => !string.IsNullOrWhiteSpace(p) && p.Length <= 260)
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .Take(20)
+                            .ToList();
+                        SaveConfig(config);
+                    }
+                    var dirs = config.GetEffectiveFimDirectories();
+                    var fimAlerts = fimMonitor.ScanConfiguredDirectories(identity.EndpointId, dirs);
+                    foreach (var fa in fimAlerts)
+                        queueStore.Enqueue(QueueItemType.Alert, fa.IdempotencyKey, JsonSerializer.Serialize(fa));
+
+                    var fresh = telemetryCollector.Collect(identity.EndpointId, true, secMonitor.SuspiciousTempDirs);
+                    fresh.HostIsolated = firewallManager.IsHostIsolated;
+                    fresh.FimSummary = fimMonitor.LastSummary;
+                    fresh.LoginEvents = secMonitor.GetRecentLoginEvents();
+                    await firebase.UploadHeartbeatAsync(identity, idToken, fresh, queueStore.GetPendingCount(), AgentSyncStates.Synced, ct);
+
+                    ack = new PolicyAck
+                    {
+                        AckId = $"{policy.PolicyId}_applied",
+                        PolicyId = policy.PolicyId,
+                        EndpointId = identity.EndpointId,
+                        State = "applied",
+                        Message = $"FIM scan completed across {dirs.Count} directory(ies): {fimMonitor.LastSummary?.TrackedFileCount ?? 0} tracked files, {fimAlerts.Count} new change(s) detected.",
+                        AcknowledgedAt = DateTimeOffset.UtcNow
+                    };
+                }
                 else if (policy.Action == "sync_now")
                 {
-                    var fresh = telemetryCollector.Collect(identity.EndpointId, includeConnections: true);
+                    var fresh = telemetryCollector.Collect(identity.EndpointId, true, secMonitor.SuspiciousTempDirs);
                     fresh.HostIsolated = firewallManager.IsHostIsolated;
+                    fresh.FimSummary = fimMonitor.LastSummary;
+                    fresh.LoginEvents = secMonitor.GetRecentLoginEvents();
                     await firebase.UploadHeartbeatAsync(identity, idToken, fresh, queueStore.GetPendingCount(), AgentSyncStates.Synced, ct);
                     await firebase.UploadTelemetrySampleAsync(identity, idToken, fresh, ct);
                     ack = new PolicyAck
@@ -312,7 +361,7 @@ public sealed class AgentWorker : BackgroundService
                         PolicyId = policy.PolicyId,
                         EndpointId = identity.EndpointId,
                         State = "applied",
-                        Message = $"Telemetry synced: CPU {fresh.CpuPercent:F1}%, RAM {fresh.MemoryPercent:F1}%, {fresh.ActiveConnections.Count} sockets, Cam={(fresh.CameraInUse ? "ON" : "OFF")}, Mic={(fresh.MicrophoneInUse ? "ON" : "OFF")}.",
+                        Message = $"Telemetry synced: CPU {fresh.CpuPercent:F1}%, RAM {fresh.MemoryPercent:F1}%, {fresh.ProcessTree.Count} process nodes, {fresh.ActiveConnections.Count} sockets.",
                         AcknowledgedAt = DateTimeOffset.UtcNow
                     };
                 }

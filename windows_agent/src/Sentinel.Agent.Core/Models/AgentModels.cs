@@ -13,7 +13,7 @@ public sealed class AgentConfig
 
     public int HeartbeatIntervalSeconds { get; set; } = 15;
     public int HistoricalSampleIntervalSeconds { get; set; } = 300;
-    public int FimScanIntervalSeconds { get; set; } = 900;
+    public int FimScanIntervalSeconds { get; set; } = 180;
     public int PolicyPollIntervalSeconds { get; set; } = 60;
 
     public int MaxQueueItems { get; set; } = 5000;
@@ -24,6 +24,19 @@ public sealed class AgentConfig
     public bool AllowLabPrivateIpExceptions { get; set; } = false;
     public List<string> FimMonitoredDirectories { get; set; } = new();
     public List<string> SuspiciousTempDirectories { get; set; } = new();
+
+    public List<string> GetEffectiveFimDirectories()
+    {
+        if (FimMonitoredDirectories.Count > 0)
+            return FimMonitoredDirectories;
+
+        var defaults = new List<string>
+        {
+            @"C:\Windows\System32\drivers\etc",
+            @"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup"
+        };
+        return defaults.Where(Directory.Exists).ToList();
+    }
 }
 
 public sealed class AgentIdentity
@@ -79,6 +92,55 @@ public sealed class SystemTelemetrySnapshot
     public long NetworkBytesReceivedPerSec { get; set; }
     public List<NetworkInterfaceSummary> NetworkInterfaces { get; set; } = new();
     public List<NetworkConnectionSummary> ActiveConnections { get; set; } = new();
+    public List<ProcessNodeSummary> ProcessTree { get; set; } = new();
+    public List<LoginEventSummary> LoginEvents { get; set; } = new();
+    public FimSummary? FimSummary { get; set; }
+}
+
+public sealed class ProcessNodeSummary
+{
+    public int Pid { get; set; }
+    public int ParentPid { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string ParentName { get; set; } = string.Empty;
+    public string ExecutablePath { get; set; } = string.Empty;
+    public string CommandLine { get; set; } = string.Empty;
+    public int SessionId { get; set; }
+    public long MemoryMb { get; set; }
+    public string RiskLevel { get; set; } = "clean"; // clean, suspicious, high
+    public string RiskReason { get; set; } = string.Empty;
+}
+
+public sealed class LoginEventSummary
+{
+    public int EventId { get; set; }
+    public DateTimeOffset EventTime { get; set; }
+    public string Username { get; set; } = string.Empty;
+    public int LogonType { get; set; }
+    public string LogonTypeLabel { get; set; } = string.Empty;
+    public string SourceIp { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty; // Success, Failed
+    public string AnomalyRule { get; set; } = string.Empty;
+    public string Severity { get; set; } = "info";
+}
+
+public sealed class FimChangeRecord
+{
+    public string FilePath { get; set; } = string.Empty;
+    public string ChangeType { get; set; } = string.Empty; // modified, created, deleted
+    public string PreviousSha256 { get; set; } = string.Empty;
+    public string CurrentSha256 { get; set; } = string.Empty;
+    public long FileSize { get; set; }
+    public DateTimeOffset DetectedAtUtc { get; set; }
+}
+
+public sealed class FimSummary
+{
+    public List<string> MonitoredDirectories { get; set; } = new();
+    public int TrackedFileCount { get; set; }
+    public DateTimeOffset LastScanUtc { get; set; }
+    public int DriftCount { get; set; }
+    public List<FimChangeRecord> RecentChanges { get; set; } = new();
 }
 
 public sealed class NetworkInterfaceSummary
@@ -139,6 +201,7 @@ public sealed class FirewallPolicy
     public int PhotoCount { get; set; } = 3;
     public string? TelegramBotToken { get; set; }
     public string? TelegramChatId { get; set; }
+    public List<string> TargetPaths { get; set; } = new();
 }
 
 public sealed class PolicyAck

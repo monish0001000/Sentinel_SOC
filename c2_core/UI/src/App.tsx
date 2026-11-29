@@ -19,6 +19,8 @@ const SettingsPage = lazy(() => import("./pages/dashboard/SettingsPage"));
 const FirewallPage = lazy(() => import("./pages/dashboard/FirewallPage"));
 const NodesPage = lazy(() => import("./pages/dashboard/NodesPage"));
 const EndpointManagerPage = lazy(() => import("./pages/dashboard/EndpointManagerPage"));
+const DetectionIntelligencePage = lazy(() => import("./pages/dashboard/DetectionIntelligencePage"));
+const IncidentsPage = lazy(() => import("./pages/dashboard/IncidentsPage"));
 const ConnectEndpointPage = lazy(() => import("./pages/dashboard/ConnectEndpointPage"));
 const ForensicsPage = lazy(() => import("./pages/dashboard/ForensicsPage"));
 const TrafficPage = lazy(() => import("./pages/dashboard/TrafficPage"));
@@ -49,6 +51,8 @@ const App = () => (
               <Route element={<ProtectedRoute />}>
                 <Route path="/dashboard" element={<DashboardLayout />}>
                   <Route index element={<DashboardHome />} />
+                  <Route path="intelligence" element={<DetectionIntelligencePage />} />
+                  <Route path="incidents" element={<IncidentsPage />} />
                   <Route path="logs" element={<LogsPage />} />
                   <Route path="threats" element={<ThreatsPage />} />
                   <Route path="analytics" element={<AnalyticsPage />} />

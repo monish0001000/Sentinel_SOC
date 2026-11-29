@@ -303,7 +303,7 @@ class SentinelAgentService : Service() {
                 val nowMs = System.currentTimeMillis()
                 val snap = collector.collect(activeIdentity.endpointId, includeConnections = true)
 
-                for (alert in collector.checkSecurityPosture(activeIdentity.endpointId)) {
+                for (alert in collector.checkSecurityPosture(activeIdentity.endpointId, snap)) {
                     queueDb.enqueue(QueueItemType.ALERT, alert.idempotencyKey, serializeAlert(alert))
                 }
 
@@ -423,6 +423,21 @@ class SentinelAgentService : Service() {
                 )
             } else {
                 when (pol.action) {
+                    "run_fim_scan", "update_fim_paths" -> {
+                        val fresh = collector.collect(identity.endpointId, includeConnections = true)
+                        for (alert in collector.checkSecurityPosture(identity.endpointId, fresh)) {
+                            queueDb.enqueue(QueueItemType.ALERT, alert.idempotencyKey, serializeAlert(alert))
+                        }
+                        firebase.uploadHeartbeat(identity, idToken, fresh, queueDb.getPendingCount(), "synced")
+                        PolicyAck(
+                            ackId = "${pol.policyId}_applied",
+                            policyId = pol.policyId,
+                            endpointId = identity.endpointId,
+                            state = "applied",
+                            message = "Android integrity scan completed (${fresh.fimSummary?.trackedFileCount ?: 0} targets, ${fresh.processTree.size} processes).",
+                            acknowledgedAtIso = Instant.now().toString()
+                        )
+                    }
                     "sync_now" -> {
                         val fresh = collector.collect(identity.endpointId, includeConnections = true)
                         firebase.uploadHeartbeat(identity, idToken, fresh, queueDb.getPendingCount(), "synced")

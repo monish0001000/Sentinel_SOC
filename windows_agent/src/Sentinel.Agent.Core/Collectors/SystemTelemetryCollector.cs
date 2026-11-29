@@ -36,7 +36,10 @@ public sealed class SystemTelemetryCollector
         TrySampleCpuTimes(out _prevIdleTime, out _prevKernelTime, out _prevUserTime, out _hasPrevCpu);
     }
 
-    public SystemTelemetrySnapshot Collect(string endpointId, bool includeConnections = true)
+    public SystemTelemetrySnapshot Collect(
+        string endpointId,
+        bool includeConnections = true,
+        IEnumerable<string>? suspiciousTempDirs = null)
     {
         var now = DateTimeOffset.UtcNow;
         var (memPct, memUsedMb, memAvailMb, memTotalMb) = CollectMemory();
@@ -48,6 +51,8 @@ public sealed class SystemTelemetryCollector
         var (micActive, micApp) = CollectCapabilityUsage("microphone");
         var locationStatus = CollectLocationStatus();
         var fwProfiles = CollectFirewallProfilesSummary();
+        var tempDirs = suspiciousTempDirs ?? new[] { @"%TEMP%", @"C:\Windows\Temp", @"C:\Users\Public" }
+            .Select(Environment.ExpandEnvironmentVariables);
 
         return new SystemTelemetrySnapshot
         {
@@ -82,7 +87,8 @@ public sealed class SystemTelemetryCollector
             NetworkBytesSentPerSec = txPerSec,
             NetworkBytesReceivedPerSec = rxPerSec,
             NetworkInterfaces = interfaces,
-            ActiveConnections = includeConnections ? CollectActiveConnections(maxEntries: 25) : new()
+            ActiveConnections = includeConnections ? CollectActiveConnections(maxEntries: 25) : new(),
+            ProcessTree = includeConnections ? ProcessTreeCollector.CollectProcessTree(tempDirs, maxNodes: 60) : new()
         };
     }
 

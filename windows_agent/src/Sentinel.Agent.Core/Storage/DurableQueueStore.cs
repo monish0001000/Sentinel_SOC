@@ -320,6 +320,47 @@ public sealed class DurableQueueStore : IDisposable
         }
     }
 
+    public List<(string FilePath, string Hash, long Size)> GetAllFimBaselines()
+    {
+        lock (_lock)
+        {
+            var list = new List<(string, string, long)>();
+            using var conn = new SqliteConnection(ConnectionString);
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT file_path, sha256_hash, file_size FROM fim_baseline;";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                list.Add((r.GetString(0), r.GetString(1), r.GetInt64(2)));
+            return list;
+        }
+    }
+
+    public void DeleteFimBaseline(string filePath)
+    {
+        lock (_lock)
+        {
+            using var conn = new SqliteConnection(ConnectionString);
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM fim_baseline WHERE file_path = $path;";
+            cmd.Parameters.AddWithValue("$path", filePath);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public int GetFimTrackedCount()
+    {
+        lock (_lock)
+        {
+            using var conn = new SqliteConnection(ConnectionString);
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM fim_baseline;";
+            return Convert.ToInt32(cmd.ExecuteScalar());
+        }
+    }
+
     private bool HasSufficientDiskSpace()
     {
         try

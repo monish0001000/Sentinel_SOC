@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { AlertTriangle, Shield, CheckCircle2, Server } from "lucide-react";
+import { AlertTriangle, Shield, CheckCircle2, Server, ShieldAlert } from "lucide-react";
 import { ThreatCard } from "@/components/dashboard/ThreatCard";
 import { EndpointSelectorBar } from "@/components/dashboard/EndpointSelectorBar";
 import { useWebSocket } from "@/hooks/useWebSocket";
@@ -10,6 +10,7 @@ import { isFirebaseConfigured } from "@/lib/firebase";
 import {
   acknowledgeEndpointAlert,
   EndpointAlertRecord,
+  promoteAlertToIncident,
   subscribeEndpointAlerts,
 } from "@/lib/sentinelFirebaseRepo";
 import { AnimatedCounter } from "@/components/dashboard/AnimatedCounter";
@@ -55,6 +56,23 @@ const ThreatsPage = () => {
       toast({
         title: "Failed to acknowledge alert",
         description: err instanceof Error ? err.message : "Permission denied",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const handlePromoteIncident = async (al: EndpointAlertRecord) => {
+    if (!user?.uid) return;
+    try {
+      const incId = await promoteAlertToIncident(user.uid, selectedEndpoint, al, user.email || undefined);
+      toast({
+        title: "Escalated to Incident",
+        description: `Case ${incId.slice(0, 14)} opened in Incidents workspace.`,
+      });
+    } catch (err: unknown) {
+      toast({
+        title: "Escalation failed",
+        description: err instanceof Error ? err.message : "Error creating incident",
         variant: "destructive",
       });
     }
@@ -160,6 +178,10 @@ const ThreatsPage = () => {
                     <span className="text-xs text-muted-foreground font-mono">
                       {al.eventTime.toLocaleString()}
                     </span>
+                    <Button size="sm" variant="outline" onClick={() => handlePromoteIncident(al)} className="gap-1">
+                      <ShieldAlert className="w-3.5 h-3.5 text-primary" />
+                      Incident
+                    </Button>
                     {al.status !== "acknowledged" ? (
                       <Button size="sm" variant="outline" onClick={() => handleAcknowledge(al)}>
                         <CheckCircle2 className="w-3.5 h-3.5 mr-1" />

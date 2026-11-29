@@ -177,7 +177,8 @@ public sealed class FirebaseClient : IDisposable
         {
             "hostname", "osVersion", "osBuild", "agentVersion", "lastSeenAt",
             "uptimeSeconds", "status", "healthState", "syncState",
-            "pendingQueueCount", "latestMetrics", "activeConnections", "firewallEnabled", "agentIntegrityHash", "deviceSensors"
+            "pendingQueueCount", "latestMetrics", "activeConnections", "firewallEnabled", "agentIntegrityHash", "deviceSensors",
+            "processTree", "fimSummary", "loginEvents"
         }.Select(f => $"updateMask.fieldPaths={f}"));
 
         var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}?{mask}";
@@ -203,6 +204,82 @@ public sealed class FirebaseClient : IDisposable
                 }
             })
             .ToArray();
+
+        var processValues = snap.ProcessTree
+            .Take(60)
+            .Select(p => new
+            {
+                mapValue = new
+                {
+                    fields = new
+                    {
+                        pid = IntVal(p.Pid),
+                        parentPid = IntVal(p.ParentPid),
+                        name = StringVal(p.Name),
+                        parentName = StringVal(p.ParentName),
+                        executablePath = StringVal(p.ExecutablePath),
+                        commandLine = StringVal(p.CommandLine),
+                        sessionId = IntVal(p.SessionId),
+                        memoryMb = IntVal(p.MemoryMb),
+                        riskLevel = StringVal(p.RiskLevel),
+                        riskReason = StringVal(p.RiskReason)
+                    }
+                }
+            })
+            .ToArray();
+
+        var loginValues = snap.LoginEvents
+            .Take(20)
+            .Select(le => new
+            {
+                mapValue = new
+                {
+                    fields = new
+                    {
+                        eventId = IntVal(le.EventId),
+                        eventTime = TimestampVal(le.EventTime),
+                        username = StringVal(le.Username),
+                        logonType = IntVal(le.LogonType),
+                        logonTypeLabel = StringVal(le.LogonTypeLabel),
+                        sourceIp = StringVal(le.SourceIp),
+                        status = StringVal(le.Status),
+                        anomalyRule = StringVal(le.AnomalyRule),
+                        severity = StringVal(le.Severity)
+                    }
+                }
+            })
+            .ToArray();
+
+        var fimDirs = (snap.FimSummary?.MonitoredDirectories ?? new List<string>())
+            .Select(StringVal)
+            .ToArray();
+        var fimChanges = (snap.FimSummary?.RecentChanges ?? new List<FimChangeRecord>())
+            .Take(15)
+            .Select(fc => new
+            {
+                mapValue = new
+                {
+                    fields = new
+                    {
+                        filePath = StringVal(fc.FilePath),
+                        changeType = StringVal(fc.ChangeType),
+                        previousSha256 = StringVal(fc.PreviousSha256),
+                        currentSha256 = StringVal(fc.CurrentSha256),
+                        fileSize = IntVal(fc.FileSize),
+                        detectedAt = TimestampVal(fc.DetectedAtUtc)
+                    }
+                }
+            })
+            .ToArray();
+
+        var fimFields = new Dictionary<string, object>
+        {
+            ["monitoredDirectories"] = new { arrayValue = new { values = fimDirs } },
+            ["trackedFileCount"] = IntVal(snap.FimSummary?.TrackedFileCount ?? 0),
+            ["lastScanAt"] = TimestampVal(snap.FimSummary?.LastScanUtc ?? snap.CapturedAt),
+            ["driftCount"] = IntVal(snap.FimSummary?.DriftCount ?? 0),
+            ["recentChanges"] = new { arrayValue = new { values = fimChanges } }
+        };
 
         var payload = new
         {
@@ -244,6 +321,27 @@ public sealed class FirebaseClient : IDisposable
                     arrayValue = new
                     {
                         values = connectionValues
+                    }
+                },
+                processTree = new
+                {
+                    arrayValue = new
+                    {
+                        values = processValues
+                    }
+                },
+                loginEvents = new
+                {
+                    arrayValue = new
+                    {
+                        values = loginValues
+                    }
+                },
+                fimSummary = new
+                {
+                    mapValue = new
+                    {
+                        fields = fimFields
                     }
                 },
                 latestMetrics = new
@@ -386,7 +484,8 @@ public sealed class FirebaseClient : IDisposable
                     CaptureUnlockPhotos = GetBool(f, "captureUnlockPhotos"),
                     PhotoCount = GetOptInt(f, "photoCount") ?? 3,
                     TelegramBotToken = GetOptStr(f, "telegramBotToken"),
-                    TelegramChatId = GetOptStr(f, "telegramChatId")
+                    TelegramChatId = GetOptStr(f, "telegramChatId"),
+                    TargetPaths = GetStrArray(f, "targetPaths")
                 });
             }
             catch (Exception ex)
@@ -447,6 +546,22 @@ public sealed class FirebaseClient : IDisposable
 
     private static string? GetOptStr(JsonElement f, string key) =>
         f.TryGetProperty(key, out var p) && p.TryGetProperty("stringValue", out var sv) ? sv.GetString() : null;
+
+    private static List<string> GetStrArray(JsonElement f, string key)
+    {
+        var list = new List<string>();
+        if (f.TryGetProperty(key, out var p) &&
+            p.TryGetProperty("arrayValue", out var av) &&
+            av.TryGetProperty("values", out var vals))
+        {
+            foreach (var v in vals.EnumerateArray())
+            {
+                if (v.TryGetProperty("stringValue", out var sv) && !string.IsNullOrWhiteSpace(sv.GetString()))
+                    list.Add(sv.GetString()!);
+            }
+        }
+        return list;
+    }
 
     private static int? GetOptInt(JsonElement f, string key)
     {

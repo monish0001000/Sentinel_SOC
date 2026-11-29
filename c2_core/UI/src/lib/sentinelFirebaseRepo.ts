@@ -84,6 +84,75 @@ export interface DesiredFirewallPolicyRecord {
   expiresAt: Date;
 }
 
+export interface ProcessNodeRecord {
+  pid: number;
+  parentPid: number;
+  name: string;
+  parentName?: string;
+  executablePath?: string;
+  commandLine?: string;
+  sessionId?: number;
+  memoryMb?: number;
+  riskLevel: "clean" | "suspicious" | "high" | string;
+  riskReason?: string;
+}
+
+export interface LoginEventRecord {
+  eventId: number;
+  eventTime: Date;
+  username: string;
+  logonType: number;
+  logonTypeLabel: string;
+  sourceIp: string;
+  status: string;
+  anomalyRule?: string;
+  severity?: string;
+}
+
+export interface FimChangeRecord {
+  filePath: string;
+  changeType: "modified" | "created" | "deleted" | string;
+  previousSha256?: string;
+  currentSha256?: string;
+  fileSize?: number;
+  detectedAt: Date;
+}
+
+export interface FimSummaryRecord {
+  monitoredDirectories: string[];
+  trackedFileCount: number;
+  lastScanAt?: Date;
+  driftCount: number;
+  recentChanges: FimChangeRecord[];
+}
+
+export type IncidentStatus = "open" | "investigating" | "contained" | "resolved" | "closed";
+
+export interface IncidentTimelineEntry {
+  timestamp: string;
+  actor: string;
+  action: string;
+  note: string;
+}
+
+export interface SecurityIncidentRecord {
+  id: string;
+  title: string;
+  description: string;
+  status: IncidentStatus;
+  severity: "low" | "medium" | "high" | "critical";
+  category: string;
+  endpointId?: string;
+  endpointHostname?: string;
+  mitreTechniques: string[];
+  linkedAlertIds: string[];
+  sourceIps: string[];
+  assignedTo: string;
+  timeline: IncidentTimelineEntry[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface EndpointRecord {
   id: string;
   endpointId: string;
@@ -101,6 +170,9 @@ export interface EndpointRecord {
   revoked?: boolean;
   deviceSensors?: DeviceSensorsRecord;
   activeConnections?: EndpointConnectionRecord[];
+  processTree?: ProcessNodeRecord[];
+  loginEvents?: LoginEventRecord[];
+  fimSummary?: FimSummaryRecord;
   latestMetrics?: {
     cpuPercent: number;
     memoryPercent: number;
@@ -270,6 +342,73 @@ export function subscribeEndpoints(
                 processName: c.processName ? String(c.processName) : undefined,
               }))
             : [],
+          processTree: Array.isArray(data.processTree)
+            ? data.processTree.map((p: Record<string, unknown>) => ({
+                pid: Number(p.pid || 0),
+                parentPid: Number(p.parentPid || 0),
+                name: String(p.name || "unknown"),
+                parentName: p.parentName ? String(p.parentName) : undefined,
+                executablePath: p.executablePath ? String(p.executablePath) : undefined,
+                commandLine: p.commandLine ? String(p.commandLine) : undefined,
+                sessionId: p.sessionId !== undefined ? Number(p.sessionId) : undefined,
+                memoryMb: p.memoryMb !== undefined ? Number(p.memoryMb) : undefined,
+                riskLevel: String(p.riskLevel || "clean"),
+                riskReason: p.riskReason ? String(p.riskReason) : undefined,
+              }))
+            : [],
+          loginEvents: Array.isArray(data.loginEvents)
+            ? data.loginEvents.map((le: Record<string, unknown>) => {
+                const rawTs = le.eventTime as { toDate?: () => Date } | string | undefined;
+                const parsedTime =
+                  rawTs && typeof rawTs === "object" && typeof rawTs.toDate === "function"
+                    ? rawTs.toDate()
+                    : typeof rawTs === "string"
+                      ? new Date(rawTs)
+                      : new Date();
+                return {
+                  eventId: Number(le.eventId || 0),
+                  eventTime: parsedTime,
+                  username: String(le.username || "unknown"),
+                  logonType: Number(le.logonType || 0),
+                  logonTypeLabel: String(le.logonTypeLabel || ""),
+                  sourceIp: String(le.sourceIp || "-"),
+                  status: String(le.status || "Success"),
+                  anomalyRule: le.anomalyRule ? String(le.anomalyRule) : undefined,
+                  severity: le.severity ? String(le.severity) : undefined,
+                };
+              })
+            : [],
+          fimSummary: data.fimSummary
+            ? {
+                monitoredDirectories: Array.isArray(data.fimSummary.monitoredDirectories)
+                  ? data.fimSummary.monitoredDirectories.map((m: unknown) => String(m))
+                  : [],
+                trackedFileCount: Number(data.fimSummary.trackedFileCount || 0),
+                lastScanAt: data.fimSummary.lastScanAt?.toDate
+                  ? data.fimSummary.lastScanAt.toDate()
+                  : undefined,
+                driftCount: Number(data.fimSummary.driftCount || 0),
+                recentChanges: Array.isArray(data.fimSummary.recentChanges)
+                  ? data.fimSummary.recentChanges.map((fc: Record<string, unknown>) => {
+                      const rawDet = fc.detectedAt as { toDate?: () => Date } | string | undefined;
+                      const dt =
+                        rawDet && typeof rawDet === "object" && typeof rawDet.toDate === "function"
+                          ? rawDet.toDate()
+                          : typeof rawDet === "string"
+                            ? new Date(rawDet)
+                            : new Date();
+                      return {
+                        filePath: String(fc.filePath || ""),
+                        changeType: String(fc.changeType || "modified"),
+                        previousSha256: fc.previousSha256 ? String(fc.previousSha256) : undefined,
+                        currentSha256: fc.currentSha256 ? String(fc.currentSha256) : undefined,
+                        fileSize: fc.fileSize !== undefined ? Number(fc.fileSize) : undefined,
+                        detectedAt: dt,
+                      };
+                    })
+                  : [],
+              }
+            : undefined,
           latestMetrics: data.latestMetrics,
         };
       });
@@ -329,7 +468,9 @@ export type EndpointPolicyAction =
   | "sync_now"
   | "unenroll_agent"
   | "lock_screen"
-  | "configure_telegram";
+  | "configure_telegram"
+  | "run_fim_scan"
+  | "update_fim_paths";
 
 export async function createSafeFirewallPolicy(params: {
   ownerUid: string;
@@ -348,6 +489,7 @@ export async function createSafeFirewallPolicy(params: {
   photoCount?: number;
   telegramBotToken?: string;
   telegramChatId?: string;
+  targetPaths?: string[];
 }): Promise<string> {
   if (!db) {
     throw new Error("Sentinel backend storage is not configured.");
@@ -375,6 +517,7 @@ export async function createSafeFirewallPolicy(params: {
       photoCount: params.photoCount ?? (params.captureUnlockPhotos ? 3 : 0),
       telegramBotToken: params.telegramBotToken?.trim() || null,
       telegramChatId: params.telegramChatId?.trim() || null,
+      targetPaths: params.targetPaths?.length ? params.targetPaths : null,
       createdAt: serverTimestamp(),
       expiresAt: Timestamp.fromDate(expiresAt),
     }
@@ -745,5 +888,220 @@ export function subscribePolicyAcks(
       };
     });
     onUpdate(acks);
+  });
+}
+
+export function subscribeSecurityIncidents(
+  ownerUid: string,
+  onUpdate: (incidents: SecurityIncidentRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!db) return () => {};
+  const q = query(
+    collection(db, "users", ownerUid, "incidents"),
+    orderBy("updatedAt", "desc"),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: SecurityIncidentRecord[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          title: String(data.title || "Untitled Incident"),
+          description: String(data.description || ""),
+          status: (data.status as IncidentStatus) || "open",
+          severity: (data.severity as SecurityIncidentRecord["severity"]) || "medium",
+          category: String(data.category || "Detection"),
+          endpointId: data.endpointId ? String(data.endpointId) : undefined,
+          endpointHostname: data.endpointHostname ? String(data.endpointHostname) : undefined,
+          mitreTechniques: Array.isArray(data.mitreTechniques)
+            ? data.mitreTechniques.map((m: unknown) => String(m))
+            : [],
+          linkedAlertIds: Array.isArray(data.linkedAlertIds)
+            ? data.linkedAlertIds.map((a: unknown) => String(a))
+            : [],
+          sourceIps: Array.isArray(data.sourceIps)
+            ? data.sourceIps.map((ip: unknown) => String(ip))
+            : [],
+          assignedTo: String(data.assignedTo || "Unassigned"),
+          timeline: Array.isArray(data.timeline)
+            ? data.timeline.map((t: Record<string, unknown>) => ({
+                timestamp: String(t.timestamp || new Date().toISOString()),
+                actor: String(t.actor || "Analyst"),
+                action: String(t.action || "note"),
+                note: String(t.note || ""),
+              }))
+            : [],
+          createdAt: data.createdAt?.toDate ? data.createdAt.toDate() : new Date(),
+          updatedAt: data.updatedAt?.toDate ? data.updatedAt.toDate() : new Date(),
+        };
+      });
+      onUpdate(list);
+    },
+    (err) => onError?.(err)
+  );
+}
+
+export async function createSecurityIncident(
+  ownerUid: string,
+  input: {
+    title: string;
+    description: string;
+    severity: "low" | "medium" | "high" | "critical";
+    category: string;
+    endpointId?: string;
+    endpointHostname?: string;
+    mitreTechniques?: string[];
+    linkedAlertIds?: string[];
+    sourceIps?: string[];
+    actorEmail?: string;
+  }
+): Promise<string> {
+  if (!db) throw new Error("Sentinel backend storage is not configured.");
+  const incidentId = `inc_${Date.now()}_${generateRandomToken(3)}`;
+  const actor = input.actorEmail || "SOC Analyst";
+  const initialEntry: IncidentTimelineEntry = {
+    timestamp: new Date().toISOString(),
+    actor,
+    action: "created",
+    note: `Incident opened (${input.severity.toUpperCase()} · ${input.category}).`,
+  };
+
+  await setDoc(doc(db, "users", ownerUid, "incidents", incidentId), {
+    title: input.title.trim().slice(0, 180),
+    description: input.description.trim().slice(0, 2000),
+    status: "open",
+    severity: input.severity,
+    category: input.category,
+    endpointId: input.endpointId || null,
+    endpointHostname: input.endpointHostname || null,
+    mitreTechniques: input.mitreTechniques || [],
+    linkedAlertIds: input.linkedAlertIds || [],
+    sourceIps: input.sourceIps || [],
+    assignedTo: actor,
+    timeline: [initialEntry],
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  await setDoc(doc(db, "users", ownerUid, "audit", `aud_${incidentId}`), {
+    actorUid: ownerUid,
+    targetEndpointId: input.endpointId || null,
+    action: "create_incident",
+    reason: `Opened security incident: ${input.title.slice(0, 120)}`,
+    createdAt: serverTimestamp(),
+  });
+
+  return incidentId;
+}
+
+export async function updateSecurityIncident(
+  ownerUid: string,
+  incidentId: string,
+  currentTimeline: IncidentTimelineEntry[],
+  updates: {
+    status?: IncidentStatus;
+    severity?: "low" | "medium" | "high" | "critical";
+    assignedTo?: string;
+    noteAction: string;
+    noteText: string;
+    actorEmail?: string;
+    targetEndpointId?: string;
+  }
+): Promise<void> {
+  if (!db) throw new Error("Sentinel backend storage is not configured.");
+  const entry: IncidentTimelineEntry = {
+    timestamp: new Date().toISOString(),
+    actor: updates.actorEmail || "SOC Analyst",
+    action: updates.noteAction,
+    note: updates.noteText.trim().slice(0, 1000),
+  };
+
+  const patch: Record<string, unknown> = {
+    timeline: [...currentTimeline, entry],
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.status) patch.status = updates.status;
+  if (updates.severity) patch.severity = updates.severity;
+  if (updates.assignedTo !== undefined) patch.assignedTo = updates.assignedTo;
+
+  await updateDoc(doc(db, "users", ownerUid, "incidents", incidentId), patch);
+
+  await setDoc(doc(db, "users", ownerUid, "audit", `aud_inc_${Date.now()}_${generateRandomToken(3)}`), {
+    actorUid: ownerUid,
+    targetEndpointId: updates.targetEndpointId || null,
+    action: `incident_${updates.noteAction}`,
+    reason: updates.noteText.slice(0, 240),
+    createdAt: serverTimestamp(),
+  });
+}
+
+export async function promoteAlertToIncident(
+  ownerUid: string,
+  endpoint: Pick<EndpointRecord, "endpointId" | "hostname"> | null | undefined,
+  alert: EndpointAlertRecord,
+  actorEmail?: string
+): Promise<string> {
+  const mitre = alert.evidence?.mitre ? [alert.evidence.mitre] : [];
+  const srcIps = [alert.evidence?.sourceIp, alert.evidence?.remoteAddress].filter(
+    (x): x is string => Boolean(x && x !== "-" && x !== "localhost")
+  );
+  return createSecurityIncident(ownerUid, {
+    title: `[${alert.ruleId}] ${endpoint?.hostname || alert.endpointId.slice(0, 10)} — ${alert.reason.slice(0, 80)}`,
+    description: `${alert.reason}\n\nRule: ${alert.ruleId} (v${alert.ruleVersion})\nEvidence: ${JSON.stringify(alert.evidence || {}, null, 2)}`,
+    severity: alert.severity,
+    category: alert.ruleId.startsWith("FIM")
+      ? "File Integrity"
+      : alert.ruleId.startsWith("AUTH") || alert.ruleId.includes("4625")
+        ? "Login Anomaly"
+        : alert.ruleId.startsWith("NET")
+          ? "Network C2"
+          : alert.ruleId.includes("UNLOCK")
+            ? "Physical / Unlock"
+            : "Execution & Process",
+    endpointId: alert.endpointId,
+    endpointHostname: endpoint?.hostname,
+    mitreTechniques: mitre,
+    linkedAlertIds: [alert.id],
+    sourceIps: srcIps,
+    actorEmail,
+  });
+}
+
+export async function correlateOpenAlertsToIncident(
+  ownerUid: string,
+  endpoint: Pick<EndpointRecord, "endpointId" | "hostname">,
+  openAlerts: EndpointAlertRecord[],
+  actorEmail?: string
+): Promise<string> {
+  const severityRank: Record<string, number> = { low: 1, medium: 2, high: 3, critical: 4 };
+  const topSeverity = openAlerts.reduce<"low" | "medium" | "high" | "critical">(
+    (best, cur) => (severityRank[cur.severity] > severityRank[best] ? cur.severity : best),
+    "medium"
+  );
+  const mitres = Array.from(
+    new Set(openAlerts.map((a) => a.evidence?.mitre).filter((m): m is string => Boolean(m)))
+  );
+  const ips = Array.from(
+    new Set(
+      openAlerts
+        .flatMap((a) => [a.evidence?.sourceIp, a.evidence?.remoteAddress])
+        .filter((ip): ip is string => Boolean(ip && ip !== "-"))
+    )
+  );
+  const rulesSummary = Array.from(new Set(openAlerts.map((a) => a.ruleId))).join(", ");
+  return createSecurityIncident(ownerUid, {
+    title: `Correlated Threat Cluster on ${endpoint.hostname} (${openAlerts.length} alerts)`,
+    description: `Auto-correlated ${openAlerts.length} open security alert(s) on ${endpoint.hostname}.\nTriggered Rules: ${rulesSummary}\n\nLatest Event: ${openAlerts[0]?.reason || ""}`,
+    severity: topSeverity,
+    category: "Correlated Detection",
+    endpointId: endpoint.endpointId,
+    endpointHostname: endpoint.hostname,
+    mitreTechniques: mitres,
+    linkedAlertIds: openAlerts.map((a) => a.id),
+    sourceIps: ips,
+    actorEmail,
   });
 }

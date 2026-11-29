@@ -43,6 +43,7 @@ import {
   EndpointComputedStatus,
   FirewallPolicyAck,
   OwnerTelegramSettingsRecord,
+  promoteAlertToIncident,
   removeEndpointCompletely,
   saveOwnerTelegramSettings,
   SENTINEL_TELEGRAM_CHAT_URL,
@@ -1059,9 +1060,14 @@ const EndpointManagerPage = () => {
       {/* Security Alerts, Policy Acknowledgements, and Recent Samples */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="glass-card rounded-xl border border-border/60 p-5 space-y-3">
-          <h2 className="text-sm font-bold uppercase tracking-wider">
-            Security Alerts ({alerts.length})
-          </h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold uppercase tracking-wider">
+              Security Alerts ({alerts.length})
+            </h2>
+            <Link to="/dashboard/intelligence" className="text-xs text-primary hover:underline">
+              Process Tree &amp; FIM →
+            </Link>
+          </div>
           {alerts.length === 0 ? (
             <p className="text-xs text-muted-foreground italic">No alerts reported by {endpoint.hostname}.</p>
           ) : (
@@ -1073,13 +1079,27 @@ const EndpointManagerPage = () => {
                     <span className="text-muted-foreground text-[11px]">{al.eventTime.toLocaleTimeString()}</span>
                   </div>
                   <p className="text-muted-foreground">{al.reason}</p>
-                  <div className="flex items-center justify-between pt-1">
+                  <div className="flex items-center justify-between gap-2 pt-1">
                     <span className="text-[10px] font-mono uppercase text-muted-foreground">{al.status}</span>
-                    {al.status === "open" && (
-                      <Button size="sm" variant="outline" className="h-6 text-[11px]" onClick={() => handleAckAlert(al.id)}>
-                        Acknowledge
+                    <div className="flex gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-6 text-[11px]"
+                        onClick={async () => {
+                          if (!ownerUid) return;
+                          const incId = await promoteAlertToIncident(ownerUid, endpoint, al, user?.email || undefined);
+                          toast({ title: "Incident Opened", description: `Case ${incId.slice(0, 12)} created.` });
+                        }}
+                      >
+                        Incident
                       </Button>
-                    )}
+                      {al.status === "open" && (
+                        <Button size="sm" variant="outline" className="h-6 text-[11px]" onClick={() => handleAckAlert(al.id)}>
+                          Acknowledge
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}

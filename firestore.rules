@@ -101,7 +101,8 @@ service cloud.firestore {
               'lastSeenAt', 'uptimeSeconds', 'status', 'healthState',
               'syncState', 'pendingQueueCount', 'latestMetrics',
               'networkInterfaces', 'activeConnections', 'firewallEnabled',
-              'agentIntegrityHash', 'deviceSensors'
+              'agentIntegrityHash', 'deviceSensors',
+              'processTree', 'fimSummary', 'loginEvents'
             ])
             && request.resource.data.lastSeenAt is timestamp);
 
@@ -152,7 +153,7 @@ service cloud.firestore {
               'enable_firewall_profile',
               'isolate_host', 'unisolate_host',
               'query_status', 'sync_now', 'unenroll_agent', 'lock_screen',
-              'configure_telegram'
+              'configure_telegram', 'run_fim_scan', 'update_fim_paths'
             ]
             && request.resource.data.createdBy == uid
             && request.resource.data.expiresAt is timestamp
@@ -175,6 +176,11 @@ service cloud.firestore {
       // Owner-only private console settings (security timeout, private AI config)
       match /settings/{settingId} {
         allow read, write: if isOwner(uid);
+      }
+
+      // Security Incident Management (owner-only SOC cases)
+      match /incidents/{incidentId} {
+        allow read, create, update, delete: if isOwner(uid);
       }
 
       // Audit log (owner-only)

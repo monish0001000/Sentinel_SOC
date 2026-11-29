@@ -47,6 +47,36 @@ data class NetworkConnectionSummary(
     val processName: String
 )
 
+data class ProcessNodeSummary(
+    val pid: Int,
+    val parentPid: Int,
+    val name: String,
+    val parentName: String,
+    val executablePath: String,
+    val commandLine: String,
+    val sessionId: Int = 1,
+    val memoryMb: Long = 0L,
+    val riskLevel: String = "clean",
+    val riskReason: String = ""
+)
+
+data class FimChangeRecord(
+    val filePath: String,
+    val changeType: String,
+    val previousSha256: String,
+    val currentSha256: String,
+    val fileSize: Long,
+    val detectedAtIso: String
+)
+
+data class FimSummary(
+    val monitoredDirectories: List<String>,
+    val trackedFileCount: Int,
+    val lastScanIso: String,
+    val driftCount: Int,
+    val recentChanges: List<FimChangeRecord>
+)
+
 data class SystemTelemetrySnapshot(
     val idempotencyKey: String,
     val endpointId: String,
@@ -78,7 +108,9 @@ data class SystemTelemetrySnapshot(
     val hostIsolated: Boolean = false,
     val activeConnections: List<NetworkConnectionSummary>,
     val networkTxBytesPerSec: Long = 0L,
-    val networkRxBytesPerSec: Long = 0L
+    val networkRxBytesPerSec: Long = 0L,
+    val processTree: List<ProcessNodeSummary> = emptyList(),
+    val fimSummary: FimSummary? = null
 )
 
 data class SecurityAlert(

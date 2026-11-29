@@ -121,10 +121,61 @@ class FirebaseRestClient(private val config: AgentConfig) {
         val fields = listOf(
             "hostname", "osVersion", "osBuild", "agentVersion", "lastSeenAt",
             "uptimeSeconds", "status", "healthState", "syncState",
-            "pendingQueueCount", "latestMetrics", "activeConnections", "firewallEnabled", "agentIntegrityHash", "deviceSensors"
+            "pendingQueueCount", "latestMetrics", "activeConnections", "firewallEnabled", "agentIntegrityHash", "deviceSensors",
+            "processTree", "fimSummary"
         )
         val mask = fields.joinToString("&") { "updateMask.fieldPaths=$it" }
         val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}?$mask"
+
+        val processValues = JSONArray()
+        snap.processTree.take(55).forEach { p ->
+            processValues.put(
+                JSONObject().put(
+                    "mapValue",
+                    JSONObject().put(
+                        "fields",
+                        JSONObject()
+                            .put("pid", intVal(p.pid.toLong()))
+                            .put("parentPid", intVal(p.parentPid.toLong()))
+                            .put("name", strVal(p.name))
+                            .put("parentName", strVal(p.parentName))
+                            .put("executablePath", strVal(p.executablePath))
+                            .put("commandLine", strVal(p.commandLine))
+                            .put("sessionId", intVal(p.sessionId.toLong()))
+                            .put("memoryMb", intVal(p.memoryMb))
+                            .put("riskLevel", strVal(p.riskLevel))
+                            .put("riskReason", strVal(p.riskReason))
+                    )
+                )
+            )
+        }
+
+        val fimDirValues = JSONArray()
+        snap.fimSummary?.monitoredDirectories?.forEach { fimDirValues.put(strVal(it)) }
+        val fimChangeValues = JSONArray()
+        snap.fimSummary?.recentChanges?.take(15)?.forEach { ch ->
+            fimChangeValues.put(
+                JSONObject().put(
+                    "mapValue",
+                    JSONObject().put(
+                        "fields",
+                        JSONObject()
+                            .put("filePath", strVal(ch.filePath))
+                            .put("changeType", strVal(ch.changeType))
+                            .put("previousSha256", strVal(ch.previousSha256))
+                            .put("currentSha256", strVal(ch.currentSha256))
+                            .put("fileSize", intVal(ch.fileSize))
+                            .put("detectedAt", tsVal(ch.detectedAtIso))
+                    )
+                )
+            )
+        }
+        val fimFields = JSONObject()
+            .put("monitoredDirectories", JSONObject().put("arrayValue", JSONObject().put("values", fimDirValues)))
+            .put("trackedFileCount", intVal((snap.fimSummary?.trackedFileCount ?: 0).toLong()))
+            .put("lastScanAt", tsVal(snap.fimSummary?.lastScanIso ?: snap.capturedAtIso))
+            .put("driftCount", intVal((snap.fimSummary?.driftCount ?: 0).toLong()))
+            .put("recentChanges", JSONObject().put("arrayValue", JSONObject().put("values", fimChangeValues)))
 
         val connValues = JSONArray()
         snap.activeConnections.take(25).forEach { c ->
@@ -188,6 +239,8 @@ class FirebaseRestClient(private val config: AgentConfig) {
                 .put("pendingQueueCount", intVal(pendingQueueCount.toLong()))
                 .put("firewallEnabled", boolVal(snap.firewallEnabled))
                 .put("deviceSensors", JSONObject().put("mapValue", JSONObject().put("fields", sensorsFields)))
+                .put("processTree", JSONObject().put("arrayValue", JSONObject().put("values", processValues)))
+                .put("fimSummary", JSONObject().put("mapValue", JSONObject().put("fields", fimFields)))
                 .put("activeConnections", JSONObject().put("arrayValue", JSONObject().put("values", connValues)))
                 .put("latestMetrics", JSONObject().put("mapValue", JSONObject().put("fields", metricsFields)))
         )

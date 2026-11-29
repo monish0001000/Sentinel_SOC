@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <Platforms>x64</Platforms>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <Version>1.2.0</Version>
+    <Version>1.3.0</Version>
     <Company>Sentinel SOC</Company>
     <Product>Sentinel Windows Endpoint Agent Service</Product>
     <AssemblyName>Sentinel.Agent.Service</AssemblyName>

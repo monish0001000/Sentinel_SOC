@@ -14,6 +14,8 @@ import {
   Server,
   Brain,
   Activity,
+  GitBranch,
+  ShieldAlert,
   X,
 } from "lucide-react";
 import { useState } from "react";
@@ -23,8 +25,10 @@ import { useAuth } from "@/context/AuthContext";
 
 const navItems = [
   { path: "/dashboard", icon: LayoutDashboard, label: "Overview", end: true },
-  { path: "/dashboard/logs", icon: ScrollText, label: "Live Logs" },
+  { path: "/dashboard/intelligence", icon: GitBranch, label: "Detection & FIM" },
+  { path: "/dashboard/incidents", icon: ShieldAlert, label: "Incidents" },
   { path: "/dashboard/threats", icon: AlertTriangle, label: "Threats" },
+  { path: "/dashboard/logs", icon: ScrollText, label: "Live Logs" },
   { path: "/dashboard/analytics", icon: BarChart3, label: "Analytics" },
   { path: "/dashboard/traffic", icon: Activity, label: "Live Traffic" },
   { path: "/dashboard/ai-analyst", icon: Brain, label: "AI Analyst" },

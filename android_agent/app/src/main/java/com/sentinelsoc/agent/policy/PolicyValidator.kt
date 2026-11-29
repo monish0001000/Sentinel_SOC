@@ -15,6 +15,8 @@ object PolicyValidator {
         "unenroll_agent",
         "lock_screen",
         "configure_telegram",
+        "run_fim_scan",
+        "update_fim_paths",
         "query_status",
         "block_ip",
         "unblock_ip",
