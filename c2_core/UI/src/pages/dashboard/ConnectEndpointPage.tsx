@@ -27,27 +27,27 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
 const WINDOWS_RELEASE = {
-  version: "1.3.0",
-  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, v1.3 Detection/FIM)",
+  version: "1.4.0",
+  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, NEX Desktop Kiosk + Updater)",
   fileName: "SentinelAgentSetup.exe",
-  fileSize: "117.1 MB (122,802,830 bytes)",
-  sha256: "5d4db33b2f9e6d149c2c71d0b0eb26c0b1ec10ce5cfc3b36a0923eb639baaaa2",
+  fileSize: "193.2 MB (202,563,793 bytes)",
+  sha256: "8d1cbdf8ed18bbf9238909b232c926c87e8d4695be8437971ee8aa50804ed586",
   downloadUrl:
     import.meta.env.VITE_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.3.0/SentinelAgentSetup.exe",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.3.0",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.4.0/SentinelAgentSetup.exe",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.4.0",
 };
 
 const ANDROID_RELEASE = {
-  version: "1.3.0",
-  compatibility: "Android 8.0+ (Light UI, Process Tree, FIM, Unlock Photos + Lock)",
+  version: "1.4.0",
+  compatibility: "Android 8.0+ (Personal Phone NEX Launcher, App Icons, Self-Updater & Lock)",
   fileName: "SentinelAgent.apk",
-  fileSize: "4.5 MB (4,701,006 bytes)",
-  sha256: "e450a0a6fb8b37fa6065ac30d6e2c7fa4d67fe40e81fe5b86e5cf6abd8f4606d",
+  fileSize: "4.5 MB (4,745,850 bytes)",
+  sha256: "64bf78045cb2e310430545a1c2ded99669125ebedcb381d7e35daf32be82c58c",
   downloadUrl:
     import.meta.env.VITE_ANDROID_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.3.0/SentinelAgent.apk",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.3.0",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.4.0/SentinelAgent.apk",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.4.0",
 };
 
 const ConnectEndpointPage = () => {

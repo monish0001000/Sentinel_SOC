@@ -69,9 +69,24 @@ export const ReleasesPage = () => {
       setDownloadUrl(existing.downloadUrl);
       setReleaseNotes(existing.releaseNotes);
     } else {
-      setFileName(formPlatform === "windows" ? "SentinelAgentSetup.exe" : "SentinelAgent.apk");
+      const isWin = formPlatform === "windows";
+      setVersion("1.4.0");
+      setBuildNumber("140");
+      setFileName(isWin ? "SentinelAgentSetup.exe" : "SentinelAgent.apk");
+      setFileSizeBytes(isWin ? "202563793" : "4745850");
+      setFileSizeLabel(isWin ? "193.2 MB (202,563,793 bytes)" : "4.5 MB (4,745,850 bytes)");
+      setSha256(
+        isWin
+          ? "8d1cbdf8ed18bbf9238909b232c926c87e8d4695be8437971ee8aa50804ed586"
+          : "64bf78045cb2e310430545a1c2ded99669125ebedcb381d7e35daf32be82c58c"
+      );
+      setSignatureInfo(
+        isWin
+          ? "SHA-256 Verified · CI Build v1.4.0"
+          : "APK v2/v3 Signed · SHA-256 Verified · CI Build v1.4.0"
+      );
       setDownloadUrl(
-        formPlatform === "windows"
+        isWin
           ? "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.4.0/SentinelAgentSetup.exe"
           : "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.4.0/SentinelAgent.apk"
       );
