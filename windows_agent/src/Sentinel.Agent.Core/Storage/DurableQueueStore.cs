@@ -96,6 +96,11 @@ public sealed class DurableQueueStore : IDisposable
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS nex_seen_nonces (
+                nonce TEXT PRIMARY KEY,
+                seen_at TEXT NOT NULL
+            );
             """;
         cmd.ExecuteNonQuery();
     }
@@ -358,6 +363,63 @@ public sealed class DurableQueueStore : IDisposable
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT COUNT(*) FROM fim_baseline;";
             return Convert.ToInt32(cmd.ExecuteScalar());
+        }
+    }
+
+    public string? GetStateValue(string key)
+    {
+        lock (_lock)
+        {
+            using var conn = new SqliteConnection(ConnectionString);
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT value FROM agent_state WHERE key = $key;";
+            cmd.Parameters.AddWithValue("$key", key);
+            return cmd.ExecuteScalar()?.ToString();
+        }
+    }
+
+    public void SetStateValue(string key, string value)
+    {
+        lock (_lock)
+        {
+            using var conn = new SqliteConnection(ConnectionString);
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO agent_state (key, value) VALUES ($key, $val)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+                """;
+            cmd.Parameters.AddWithValue("$key", key);
+            cmd.Parameters.AddWithValue("$val", value);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public bool HasSeenNexNonce(string nonce)
+    {
+        lock (_lock)
+        {
+            using var conn = new SqliteConnection(ConnectionString);
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT 1 FROM nex_seen_nonces WHERE nonce = $nonce;";
+            cmd.Parameters.AddWithValue("$nonce", nonce);
+            return cmd.ExecuteScalar() != null;
+        }
+    }
+
+    public void RecordNexNonce(string nonce)
+    {
+        lock (_lock)
+        {
+            using var conn = new SqliteConnection(ConnectionString);
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT OR IGNORE INTO nex_seen_nonces (nonce, seen_at) VALUES ($nonce, $at);";
+            cmd.Parameters.AddWithValue("$nonce", nonce);
+            cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            cmd.ExecuteNonQuery();
         }
     }
 

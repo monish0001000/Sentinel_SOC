@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/firebase-web-edr-mvp
+      - feature/sentinel-nex-managed-environment
     tags:
       - "v*"
     paths:
@@ -45,19 +46,23 @@ jobs:
         shell: pwsh
         run: dotnet test windows_agent/tests/Sentinel.Agent.Tests/Sentinel.Agent.Tests.csproj --configuration Release --no-restore --logger "trx;LogFileName=sentinel-agent-tests.trx" --results-directory artifacts/test-results
 
-      - name: Publish self-contained Windows service
+      - name: Publish self-contained Windows service and NEX Workspace
         shell: pwsh
         run: |
           $serviceOut = Join-Path $env:GITHUB_WORKSPACE "artifacts/service"
           dotnet publish windows_agent/src/Sentinel.Agent.Service/Sentinel.Agent.Service.csproj --configuration Release --runtime win-x64 --self-contained true --output $serviceOut -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
           if (!(Test-Path (Join-Path $serviceOut "Sentinel.Agent.Service.exe"))) { throw "Self-contained service EXE was not produced." }
+          $workspaceOut = Join-Path $env:GITHUB_WORKSPACE "artifacts/workspace"
+          dotnet publish windows_agent/src/Sentinel.Nex.Workspace/Sentinel.Nex.Workspace.csproj --configuration Release --runtime win-x64 --self-contained true --output $workspaceOut -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+          if (!(Test-Path (Join-Path $workspaceOut "Sentinel.Nex.Workspace.exe"))) { throw "Sentinel.Nex.Workspace.exe was not produced." }
 
-      - name: Embed service payload into installer
+      - name: Embed payloads into installer
         shell: pwsh
         run: |
           $payload = Join-Path $env:GITHUB_WORKSPACE "windows_agent/src/Sentinel.Agent.Installer/Payload"
           New-Item -ItemType Directory -Force -Path $payload | Out-Null
           Copy-Item "artifacts/service/Sentinel.Agent.Service.exe" (Join-Path $payload "Sentinel.Agent.Service.exe") -Force
+          Copy-Item "artifacts/workspace/Sentinel.Nex.Workspace.exe" (Join-Path $payload "Sentinel.Nex.Workspace.exe") -Force
 
       - name: Publish self-contained installer
         shell: pwsh

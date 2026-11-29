@@ -6,8 +6,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -16,6 +19,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.sentinelsoc.agent.model.AgentConfig
 import com.sentinelsoc.agent.model.EnrollmentBundleParser
@@ -23,7 +27,12 @@ import com.sentinelsoc.agent.service.AgentRuntimeState
 import com.sentinelsoc.agent.service.SentinelAgentService
 import com.sentinelsoc.agent.service.SentinelDeviceAdminReceiver
 import com.sentinelsoc.agent.storage.IdentityStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.URL
+import java.security.MessageDigest
 
 class MainActivity : AppCompatActivity() {
 
@@ -43,6 +52,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnLockAdmin: Button
     private lateinit var btnGrantLocation: Button
     private lateinit var btnGrantCamera: Button
+    private lateinit var cardUpdateAvailable: View
+    private lateinit var textUpdateDetails: TextView
+    private lateinit var btnInstallUpdate: Button
+    private var latestUpdateUrl: String = ""
+    private var latestUpdateSha256: String = ""
+    private var latestUpdateVersion: String = ""
 
     private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -97,6 +112,11 @@ class MainActivity : AppCompatActivity() {
         btnLockAdmin = findViewById(R.id.btnEnableLockAdmin)
         btnGrantLocation = findViewById(R.id.btnGrantLocation)
         btnGrantCamera = findViewById(R.id.btnGrantCamera)
+        cardUpdateAvailable = findViewById(R.id.cardUpdateAvailable)
+        textUpdateDetails = findViewById(R.id.textUpdateDetails)
+        btnInstallUpdate = findViewById(R.id.btnInstallUpdate)
+
+        btnInstallUpdate.setOnClickListener { handleAndroidSelfUpdate() }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -176,6 +196,65 @@ class MainActivity : AppCompatActivity() {
                 valLocation.text = snap.locationLabel
                 valSockets.text = snap.socketsLabel
                 logText.text = if (snap.logs.isEmpty()) "Waiting for agent activity..." else snap.logs.joinToString("\n")
+                latestUpdateVersion = snap.updateAvailableVersion
+                latestUpdateUrl = snap.updateDownloadUrl
+                latestUpdateSha256 = snap.updateSha256
+                if (snap.updateAvailableVersion.isNotBlank() && snap.updateDownloadUrl.isNotBlank()) {
+                    cardUpdateAvailable.visibility = View.VISIBLE
+                    val installedVer = runCatching {
+                        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.4.0"
+                    }.getOrDefault("1.4.0")
+                    textUpdateDetails.text = "Installed v$installedVer → Available v${snap.updateAvailableVersion}"
+                } else {
+                    cardUpdateAvailable.visibility = View.GONE
+                }
+            }
+        }
+    }
+
+    private fun handleAndroidSelfUpdate() {
+        val url = latestUpdateUrl.trim()
+        if (!url.startsWith("https://")) {
+            Toast.makeText(this, "Invalid HTTPS update URL.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(this, "Enable 'Install unknown apps' for Sentinel SOC Agent to apply updates.", Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            return
+        }
+
+        btnInstallUpdate.isEnabled = false
+        btnInstallUpdate.text = "Downloading..."
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(cacheDir, "updates").apply { mkdirs() }
+                    val apkFile = File(dir, "SentinelAgent-${latestUpdateVersion.ifBlank { "latest" }}.apk")
+                    URL(url).openStream().use { input ->
+                        apkFile.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    val actualSha = MessageDigest.getInstance("SHA-256")
+                        .digest(apkFile.readBytes())
+                        .joinToString("") { "%02x".format(it) }
+                    if (latestUpdateSha256.length == 64 && !actualSha.equals(latestUpdateSha256, ignoreCase = true)) {
+                        apkFile.delete()
+                        error("APK SHA-256 mismatch! Aborting update cleanly.")
+                    }
+                    apkFile
+                }
+            }
+            btnInstallUpdate.isEnabled = true
+            btnInstallUpdate.text = "Install Update"
+            res.onSuccess { apkFile ->
+                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", apkFile)
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(installIntent)
+            }.onFailure { err ->
+                Toast.makeText(this@MainActivity, "Update failed: ${err.message}", Toast.LENGTH_LONG).show()
             }
         }
     }

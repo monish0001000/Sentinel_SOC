@@ -16,6 +16,13 @@ import {
   Activity,
   GitBranch,
   ShieldAlert,
+  LayoutGrid,
+  MonitorSmartphone,
+  AppWindow,
+  Palette,
+  Power,
+  ShieldCheck,
+  Download,
   X,
 } from "lucide-react";
 import { useState } from "react";
@@ -37,7 +44,17 @@ const navItems = [
   { path: "/dashboard/forensics", icon: ScrollText, label: "Forensics" },
   { path: "/dashboard/nodes", icon: Server, label: "Endpoints" },
   { path: "/dashboard/connect-endpoint", icon: Activity, label: "Connect Endpoint" },
+  { path: "/dashboard/releases", icon: Download, label: "Releases & Updates" },
   { path: "/dashboard/settings", icon: Settings, label: "Settings" },
+];
+
+const nexNavItems = [
+  { path: "/dashboard/nex", icon: LayoutGrid, label: "NEX Overview", end: true },
+  { path: "/dashboard/nex/mode", icon: Power, label: "Mode Control" },
+  { path: "/dashboard/nex/apps", icon: AppWindow, label: "App Control" },
+  { path: "/dashboard/nex/designer", icon: Palette, label: "Workspace Designer" },
+  { path: "/dashboard/nex/devices", icon: MonitorSmartphone, label: "Managed Devices" },
+  { path: "/dashboard/nex/compliance", icon: ShieldCheck, label: "Compliance & Keys" },
 ];
 
 interface SidebarProps {
@@ -129,6 +146,37 @@ export const Sidebar = ({ mobileOpen = false, onClose }: SidebarProps) => {
             {(!collapsed || isMobile) && <span>{item.label}</span>}
           </NavLink>
         ))}
+
+        {/* Sentinel NEX Section */}
+        <div className="pt-3 mt-3 border-t border-sidebar-border/80">
+          {(!collapsed || isMobile) && (
+            <div className="px-3 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-primary">
+              SENTINEL NEX
+            </div>
+          )}
+          <div className="space-y-1">
+            {nexNavItems.map((item) => (
+              <NavLink
+                key={item.path}
+                to={item.path}
+                end={item.end}
+                onClick={isMobile ? onClose : undefined}
+                className={({ isActive }) =>
+                  cn(
+                    "flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all",
+                    isActive
+                      ? "bg-primary/15 text-primary border border-primary/30"
+                      : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-foreground",
+                    collapsed && !isMobile && "justify-center px-2"
+                  )
+                }
+              >
+                <item.icon className="w-4 h-4 flex-shrink-0" />
+                {(!collapsed || isMobile) && <span>{item.label}</span>}
+              </NavLink>
+            ))}
+          </div>
+        </div>
       </nav>
 
       {/* Footer */}

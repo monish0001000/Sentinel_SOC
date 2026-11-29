@@ -24,6 +24,7 @@ public sealed class AgentConfig
     public bool AllowLabPrivateIpExceptions { get; set; } = false;
     public List<string> FimMonitoredDirectories { get; set; } = new();
     public List<string> SuspiciousTempDirectories { get; set; } = new();
+    public string? NexSigningKey { get; set; }
 
     public List<string> GetEffectiveFimDirectories()
     {
@@ -50,6 +51,7 @@ public sealed class AgentIdentity
     public string? TelegramBotToken { get; set; }
     public string? TelegramChatId { get; set; }
     public bool CaptureUnlockPhotos { get; set; } = true;
+    public string? NexSigningKey { get; set; }
 }
 
 public sealed class SystemTelemetrySnapshot
@@ -219,7 +221,8 @@ public enum QueueItemType
     Heartbeat = 1,
     Alert = 2,
     PolicyAck = 3,
-    TelemetrySample = 4
+    TelemetrySample = 4,
+    NexAck = 5
 }
 
 public sealed class QueuedTelemetryItem

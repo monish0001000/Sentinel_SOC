@@ -8,7 +8,7 @@
     <Platforms>x64</Platforms>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.3.0</Version>
+    <Version>1.4.0</Version>
     <Company>Sentinel SOC</Company>
     <Product>Sentinel Windows Endpoint Agent Installer</Product>
     <AssemblyName>SentinelAgentSetup</AssemblyName>
@@ -22,8 +22,11 @@
     <ProjectReference Include="..\Sentinel.Agent.Core\Sentinel.Agent.Core.csproj" />
   </ItemGroup>
 
-  <!-- Embedded self-contained Service EXE payload when built for release -->
+  <!-- Embedded self-contained Service & Workspace EXE payloads when built for release -->
   <ItemGroup Condition="Exists('Payload\Sentinel.Agent.Service.exe')">
     <EmbeddedResource Include="Payload\Sentinel.Agent.Service.exe" LogicalName="Sentinel.Agent.Service.exe" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('Payload\Sentinel.Nex.Workspace.exe')">
+    <EmbeddedResource Include="Payload\Sentinel.Nex.Workspace.exe" LogicalName="Sentinel.Nex.Workspace.exe" />
   </ItemGroup>
 </Project>

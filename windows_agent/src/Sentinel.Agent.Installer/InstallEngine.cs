@@ -53,6 +53,9 @@ public static class InstallEngine
         log("Extracting Sentinel.Agent.Service.exe...");
         ExtractEmbeddedServiceExe(targetServiceExe);
 
+        var targetWorkspaceExe = Path.Combine(options.InstallDir, "Sentinel.Nex.Workspace.exe");
+        ExtractOptionalEmbeddedPayload("Sentinel.Nex.Workspace.exe", targetWorkspaceExe, log);
+
         var currentExe = Environment.ProcessPath;
         if (!string.IsNullOrEmpty(currentExe) &&
             File.Exists(currentExe) &&
@@ -181,6 +184,20 @@ public static class InstallEngine
         stream.CopyTo(fs);
     }
 
+    private static void ExtractOptionalEmbeddedPayload(string logicalName, string targetPath, Action<string> log)
+    {
+        var asm = Assembly.GetExecutingAssembly();
+        using var stream = asm.GetManifestResourceStream(logicalName);
+        if (stream == null)
+        {
+            log($"Optional payload '{logicalName}' not embedded in this build.");
+            return;
+        }
+        using var fs = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
+        stream.CopyTo(fs);
+        log($"Extracted {logicalName}.");
+    }
+
     private static void StopServiceIfRunning(Action<string> log)
     {
         try
@@ -213,7 +230,7 @@ public static class InstallEngine
     {
         using var key = Registry.LocalMachine.CreateSubKey(UninstallRegKey);
         key.SetValue("DisplayName", "Sentinel SOC Windows Endpoint Agent");
-        key.SetValue("DisplayVersion", "1.1.0");
+        key.SetValue("DisplayVersion", "1.4.0");
         key.SetValue("Publisher", "Sentinel SOC");
         key.SetValue("InstallLocation", installDir);
         key.SetValue("UninstallString", $"\"{uninstallerExe}\" --uninstall");

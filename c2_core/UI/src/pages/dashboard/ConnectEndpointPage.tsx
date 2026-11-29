@@ -19,12 +19,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/context/AuthContext";
+import { useSelectedEndpoint } from "@/context/EndpointContext";
 import { isFirebaseConfigured } from "@/lib/firebase";
-import {
-  createEndpointEnrollment,
-  EndpointRecord,
-  subscribeEndpoints,
-} from "@/lib/sentinelFirebaseRepo";
+import { createEndpointEnrollment } from "@/lib/sentinelFirebaseRepo";
+import { AgentReleaseManifest, subscribeReleaseManifests } from "@/lib/sentinelNexRepo";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
@@ -55,6 +53,7 @@ const ANDROID_RELEASE = {
 const ConnectEndpointPage = () => {
   const { user } = useAuth();
   const { toast } = useToast();
+  const { endpoints } = useSelectedEndpoint();
 
   const [label, setLabel] = useState("Workstation / Mobile Device");
   const [ttlMinutes, setTtlMinutes] = useState<number>(10080); // Default 7 days (1 week)
@@ -63,15 +62,32 @@ const ConnectEndpointPage = () => {
   const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
   const [copied, setCopied] = useState(false);
   const [generating, setGenerating] = useState(false);
-  const [endpoints, setEndpoints] = useState<EndpointRecord[]>([]);
+  const [liveReleases, setLiveReleases] = useState<{
+    windows: AgentReleaseManifest | null;
+    android: AgentReleaseManifest | null;
+  }>({ windows: null, android: null });
 
   useEffect(() => {
-    if (!isFirebaseConfigured || !user?.uid) {
-      setEndpoints([]);
-      return;
-    }
-    return subscribeEndpoints(user.uid, setEndpoints);
-  }, [user?.uid]);
+    if (!isFirebaseConfigured) return;
+    return subscribeReleaseManifests(setLiveReleases);
+  }, []);
+
+  const winRel = {
+    ...WINDOWS_RELEASE,
+    version: liveReleases.windows?.version || WINDOWS_RELEASE.version,
+    fileName: liveReleases.windows?.fileName || WINDOWS_RELEASE.fileName,
+    fileSize: liveReleases.windows?.fileSizeLabel || WINDOWS_RELEASE.fileSize,
+    sha256: liveReleases.windows?.sha256 || WINDOWS_RELEASE.sha256,
+    downloadUrl: liveReleases.windows?.downloadUrl || WINDOWS_RELEASE.downloadUrl,
+  };
+  const andRel = {
+    ...ANDROID_RELEASE,
+    version: liveReleases.android?.version || ANDROID_RELEASE.version,
+    fileName: liveReleases.android?.fileName || ANDROID_RELEASE.fileName,
+    fileSize: liveReleases.android?.fileSizeLabel || ANDROID_RELEASE.fileSize,
+    sha256: liveReleases.android?.sha256 || ANDROID_RELEASE.sha256,
+    downloadUrl: liveReleases.android?.downloadUrl || ANDROID_RELEASE.downloadUrl,
+  };
 
   useEffect(() => {
     if (!expiresAt) {
@@ -183,12 +199,17 @@ const ConnectEndpointPage = () => {
           </p>
         </div>
 
-        <Button asChild variant="outline" size="sm">
-          <Link to="/dashboard/nodes" className="gap-2">
-            Manage Enrolled Endpoints
-            <ArrowRight className="w-4 h-4" />
-          </Link>
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline" size="sm">
+            <Link to="/dashboard/releases">Release Manager</Link>
+          </Button>
+          <Button asChild variant="outline" size="sm">
+            <Link to="/dashboard/nodes" className="gap-2">
+              Manage Enrolled Endpoints
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          </Button>
+        </div>
       </div>
 
       {/* Step 1: Download Agent (Windows + Android) */}
@@ -202,11 +223,11 @@ const ConnectEndpointPage = () => {
                   <Laptop className="w-3.5 h-3.5" />
                   Step 1A — Windows x64
                 </span>
-                <h2 className="text-lg font-bold text-foreground">{WINDOWS_RELEASE.fileName}</h2>
-                <p className="text-xs text-muted-foreground">{WINDOWS_RELEASE.compatibility}</p>
+                <h2 className="text-lg font-bold text-foreground">{winRel.fileName}</h2>
+                <p className="text-xs text-muted-foreground">{winRel.compatibility}</p>
               </div>
-              <Button asChild variant="outline" size="icon" title="View Windows GitHub Release">
-                <a href={WINDOWS_RELEASE.releasesPageUrl} target="_blank" rel="noopener noreferrer" aria-label="View Windows GitHub Release">
+              <Button asChild variant="outline" size="icon" title="View Windows Release">
+                <a href={winRel.releasesPageUrl} target="_blank" rel="noopener noreferrer" aria-label="View Windows Release">
                   <ExternalLink className="w-4 h-4" />
                 </a>
               </Button>
@@ -215,24 +236,24 @@ const ConnectEndpointPage = () => {
             <div className="grid gap-2 sm:grid-cols-2 text-xs">
               <div className="p-2.5 rounded-lg bg-muted/40 border border-border/60">
                 <p className="text-muted-foreground">Version</p>
-                <p className="font-mono font-semibold text-foreground mt-0.5">v{WINDOWS_RELEASE.version}</p>
+                <p className="font-mono font-semibold text-foreground mt-0.5">v{winRel.version}</p>
               </div>
               <div className="p-2.5 rounded-lg bg-muted/40 border border-border/60">
                 <p className="text-muted-foreground">File Size</p>
-                <p className="font-mono font-semibold text-foreground mt-0.5">{WINDOWS_RELEASE.fileSize}</p>
+                <p className="font-mono font-semibold text-foreground mt-0.5">{winRel.fileSize}</p>
               </div>
             </div>
 
             <div className="p-2.5 rounded-lg bg-muted/40 border border-border/60 text-xs space-y-1">
               <p className="text-muted-foreground font-semibold">SHA-256 Checksum</p>
-              <p className="font-mono text-foreground break-all select-all text-[11px]">{WINDOWS_RELEASE.sha256}</p>
+              <p className="font-mono text-foreground break-all select-all text-[11px]">{winRel.sha256}</p>
             </div>
           </div>
 
           <Button asChild className="w-full">
-            <a href={WINDOWS_RELEASE.downloadUrl} target="_blank" rel="noopener noreferrer" className="gap-2">
+            <a href={winRel.downloadUrl} target="_blank" rel="noopener noreferrer" className="gap-2">
               <Download className="w-4 h-4" />
-              Download Windows Agent (v{WINDOWS_RELEASE.version})
+              Download Windows Agent (v{winRel.version})
             </a>
           </Button>
         </div>
@@ -246,11 +267,11 @@ const ConnectEndpointPage = () => {
                   <Smartphone className="w-3.5 h-3.5" />
                   Step 1B — Android Mobile
                 </span>
-                <h2 className="text-lg font-bold text-foreground">{ANDROID_RELEASE.fileName}</h2>
-                <p className="text-xs text-muted-foreground">{ANDROID_RELEASE.compatibility}</p>
+                <h2 className="text-lg font-bold text-foreground">{andRel.fileName}</h2>
+                <p className="text-xs text-muted-foreground">{andRel.compatibility}</p>
               </div>
-              <Button asChild variant="outline" size="icon" title="View Android GitHub Release">
-                <a href={ANDROID_RELEASE.releasesPageUrl} target="_blank" rel="noopener noreferrer" aria-label="View Android GitHub Release">
+              <Button asChild variant="outline" size="icon" title="View Android Release">
+                <a href={andRel.releasesPageUrl} target="_blank" rel="noopener noreferrer" aria-label="View Android Release">
                   <ExternalLink className="w-4 h-4" />
                 </a>
               </Button>
@@ -259,24 +280,24 @@ const ConnectEndpointPage = () => {
             <div className="grid gap-2 sm:grid-cols-2 text-xs">
               <div className="p-2.5 rounded-lg bg-muted/40 border border-border/60">
                 <p className="text-muted-foreground">Version</p>
-                <p className="font-mono font-semibold text-foreground mt-0.5">v{ANDROID_RELEASE.version}</p>
+                <p className="font-mono font-semibold text-foreground mt-0.5">v{andRel.version}</p>
               </div>
               <div className="p-2.5 rounded-lg bg-muted/40 border border-border/60">
                 <p className="text-muted-foreground">File Size</p>
-                <p className="font-mono font-semibold text-foreground mt-0.5">{ANDROID_RELEASE.fileSize}</p>
+                <p className="font-mono font-semibold text-foreground mt-0.5">{andRel.fileSize}</p>
               </div>
             </div>
 
             <div className="p-2.5 rounded-lg bg-muted/40 border border-border/60 text-xs space-y-1">
               <p className="text-muted-foreground font-semibold">SHA-256 Checksum</p>
-              <p className="font-mono text-foreground break-all select-all text-[11px]">{ANDROID_RELEASE.sha256}</p>
+              <p className="font-mono text-foreground break-all select-all text-[11px]">{andRel.sha256}</p>
             </div>
           </div>
 
           <Button asChild variant="secondary" className="w-full">
-            <a href={ANDROID_RELEASE.downloadUrl} target="_blank" rel="noopener noreferrer" className="gap-2">
+            <a href={andRel.downloadUrl} target="_blank" rel="noopener noreferrer" className="gap-2">
               <Download className="w-4 h-4" />
-              Download Android APK (v{ANDROID_RELEASE.version})
+              Download Android APK (v{andRel.version})
             </a>
           </Button>
         </div>

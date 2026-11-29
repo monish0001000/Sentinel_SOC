@@ -19,6 +19,8 @@ const SettingsPage = lazy(() => import("./pages/dashboard/SettingsPage"));
 const FirewallPage = lazy(() => import("./pages/dashboard/FirewallPage"));
 const NodesPage = lazy(() => import("./pages/dashboard/NodesPage"));
 const EndpointManagerPage = lazy(() => import("./pages/dashboard/EndpointManagerPage"));
+const EndpointControlPage = lazy(() => import("./pages/dashboard/EndpointControlPage"));
+const ReleasesPage = lazy(() => import("./pages/dashboard/ReleasesPage"));
 const DetectionIntelligencePage = lazy(() => import("./pages/dashboard/DetectionIntelligencePage"));
 const IncidentsPage = lazy(() => import("./pages/dashboard/IncidentsPage"));
 const ConnectEndpointPage = lazy(() => import("./pages/dashboard/ConnectEndpointPage"));
@@ -26,6 +28,15 @@ const ForensicsPage = lazy(() => import("./pages/dashboard/ForensicsPage"));
 const TrafficPage = lazy(() => import("./pages/dashboard/TrafficPage"));
 const AIAnalystPage = lazy(() => import("./pages/dashboard/AIAnalystPage"));
 const PoliciesPage = lazy(() => import("./pages/dashboard/PoliciesPage"));
+const NexOverviewPage = lazy(() => import("./pages/dashboard/nex/NexOverviewPage"));
+const NexDevicesPage = lazy(() => import("./pages/dashboard/nex/NexDevicesPage"));
+const NexAppsPage = lazy(() => import("./pages/dashboard/nex/NexAppsPage"));
+const NexPoliciesPage = lazy(() => import("./pages/dashboard/nex/NexPoliciesPage"));
+const NexDesignerPage = lazy(() => import("./pages/dashboard/nex/NexDesignerPage"));
+const NexModeControlPage = lazy(() => import("./pages/dashboard/nex/NexModeControlPage"));
+const NexSchedulesPage = lazy(() => import("./pages/dashboard/nex/NexSchedulesPage"));
+const NexCompliancePage = lazy(() => import("./pages/dashboard/nex/NexCompliancePage"));
+const NexProvisioningPage = lazy(() => import("./pages/dashboard/nex/NexProvisioningPage"));
 
 const queryClient = new QueryClient();
 
@@ -64,8 +75,19 @@ const App = () => (
                   <Route path="forensics" element={<ForensicsPage />} />
                   <Route path="nodes" element={<NodesPage />} />
                   <Route path="endpoints/:endpointId" element={<EndpointManagerPage />} />
+                  <Route path="endpoints/:endpointId/control" element={<EndpointControlPage />} />
+                  <Route path="releases" element={<ReleasesPage />} />
                   <Route path="connect-endpoint" element={<ConnectEndpointPage />} />
                   <Route path="settings" element={<SettingsPage />} />
+                  <Route path="nex" element={<NexOverviewPage />} />
+                  <Route path="nex/devices" element={<NexDevicesPage />} />
+                  <Route path="nex/apps" element={<NexAppsPage />} />
+                  <Route path="nex/policies" element={<NexPoliciesPage />} />
+                  <Route path="nex/designer" element={<NexDesignerPage />} />
+                  <Route path="nex/mode" element={<NexModeControlPage />} />
+                  <Route path="nex/schedules" element={<NexSchedulesPage />} />
+                  <Route path="nex/compliance" element={<NexCompliancePage />} />
+                  <Route path="nex/provisioning" element={<NexProvisioningPage />} />
                 </Route>
               </Route>
 

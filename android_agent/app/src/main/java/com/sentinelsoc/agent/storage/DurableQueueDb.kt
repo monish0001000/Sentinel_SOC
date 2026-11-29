@@ -8,7 +8,8 @@ import android.database.sqlite.SQLiteOpenHelper
 enum class QueueItemType {
     ALERT,
     POLICY_ACK,
-    TELEMETRY_SAMPLE
+    TELEMETRY_SAMPLE,
+    NEX_ACK
 }
 
 data class QueuedItem(
@@ -37,6 +38,38 @@ class DurableQueueDb(
             )
             """.trimIndent()
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS nex_seen_nonces (
+                nonce TEXT PRIMARY KEY,
+                seen_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    @Synchronized
+    fun hasSeenNexNonce(nonce: String): Boolean {
+        writableDatabase.execSQL(
+            "CREATE TABLE IF NOT EXISTS nex_seen_nonces (nonce TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)"
+        )
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM nex_seen_nonces WHERE nonce = ? LIMIT 1",
+            arrayOf(nonce)
+        ).use { c -> return c.moveToFirst() }
+    }
+
+    @Synchronized
+    fun recordNexNonce(nonce: String) {
+        val db = writableDatabase
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS nex_seen_nonces (nonce TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)"
+        )
+        val cv = ContentValues().apply {
+            put("nonce", nonce)
+            put("seen_at", System.currentTimeMillis())
+        }
+        db.insertWithOnConflict("nex_seen_nonces", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit

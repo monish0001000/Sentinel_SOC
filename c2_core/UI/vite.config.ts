@@ -23,6 +23,7 @@ export default defineConfig(({ mode }) => ({
           "firebase-vendor": ["firebase/app", "firebase/auth", "firebase/firestore"],
           "motion-vendor": ["framer-motion"],
           "charts-vendor": ["recharts"],
+          "icons-vendor": ["lucide-react"],
         },
       },
     },

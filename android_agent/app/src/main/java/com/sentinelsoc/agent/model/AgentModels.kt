@@ -23,7 +23,8 @@ data class AgentConfig(
     val captureOnUnlock: Boolean = true,
     val armedUnlockCapture: Boolean = false,
     val armedPolicyId: String? = null,
-    val armedPhotoCount: Int = 3
+    val armedPhotoCount: Int = 3,
+    val nexSigningKey: String? = null
 )
 
 data class AgentIdentity(
@@ -140,7 +141,9 @@ data class FirewallPolicy(
     val captureUnlockPhotos: Boolean = false,
     val photoCount: Int = 3,
     val telegramBotToken: String? = null,
-    val telegramChatId: String? = null
+    val telegramChatId: String? = null,
+    val ruleName: String? = null,
+    val targetPaths: List<String> = emptyList()
 )
 
 data class PolicyAck(
