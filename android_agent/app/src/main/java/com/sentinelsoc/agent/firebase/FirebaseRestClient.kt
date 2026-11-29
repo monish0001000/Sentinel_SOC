@@ -6,6 +6,10 @@ import com.sentinelsoc.agent.model.FirewallPolicy
 import com.sentinelsoc.agent.model.PolicyAck
 import com.sentinelsoc.agent.model.SecurityAlert
 import com.sentinelsoc.agent.model.SystemTelemetrySnapshot
+import com.sentinelsoc.agent.nex.InstalledAndroidApp
+import com.sentinelsoc.agent.nex.NexComplianceAck
+import com.sentinelsoc.agent.nex.NexDeploymentRecord
+import com.sentinelsoc.agent.nex.NexEndpointState
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -328,11 +332,136 @@ class FirebaseRestClient(private val config: AgentConfig) {
                     captureUnlockPhotos = getBool(f, "captureUnlockPhotos"),
                     photoCount = f.optJSONObject("photoCount")?.optString("integerValue")?.toIntOrNull() ?: 3,
                     telegramBotToken = getOptStr(f, "telegramBotToken"),
-                    telegramChatId = getOptStr(f, "telegramChatId")
+                    telegramChatId = getOptStr(f, "telegramChatId"),
+                    ruleName = getOptStr(f, "ruleName"),
+                    targetPaths = getStrArray(f, "targetPaths")
                 )
             )
         }
         return list
+    }
+
+    fun uploadNexSnapshot(
+        identity: AgentIdentity,
+        idToken: String,
+        installedApps: List<InstalledAndroidApp>?,
+        nexState: NexEndpointState
+    ) {
+        val fieldsToUpdate = mutableListOf("nexState")
+        if (installedApps != null) fieldsToUpdate.add("installedApps")
+        val mask = fieldsToUpdate.joinToString("&") { "updateMask.fieldPaths=$it" }
+        val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}?$mask"
+
+        val cap = nexState.capabilities
+        val capFields = JSONObject()
+            .put("platform", strVal(cap.platform))
+            .put("windowsEdition", strVal(cap.windowsEdition))
+            .put("editionFamily", strVal(cap.editionFamily))
+            .put("isDeviceOwner", boolVal(cap.isDeviceOwner))
+            .put("isProfileOwner", boolVal(cap.isProfileOwner))
+            .put("isDeviceAdmin", boolVal(cap.isDeviceAdmin))
+            .put("lockTaskPermitted", boolVal(cap.lockTaskPermitted))
+            .put("packageSuspensionSupported", boolVal(cap.packageSuspensionSupported))
+            .put("persistentHomeSupported", boolVal(cap.persistentHomeSupported))
+            .put("summaryNote", strVal(cap.summaryNote))
+
+        val nexFields = JSONObject()
+            .put("mode", strVal(nexState.mode))
+            .put("activePolicyId", strVal(nexState.activePolicyId))
+            .put("activePolicyVersion", intVal(nexState.activePolicyVersion.toLong()))
+            .put("lastDeploymentId", strVal(nexState.lastDeploymentId))
+            .put("enforcementStatus", strVal(nexState.enforcementStatus))
+            .put("enforcementMethod", strVal(nexState.enforcementMethod))
+            .put("complianceDetail", strVal(nexState.complianceDetail))
+            .put("lastTransitionAt", tsVal(nexState.lastTransitionIso.ifBlank { Instant.now().toString() }))
+            .put("capabilities", JSONObject().put("mapValue", JSONObject().put("fields", capFields)))
+
+        val bodyFields = JSONObject()
+            .put("nexState", JSONObject().put("mapValue", JSONObject().put("fields", nexFields)))
+
+        if (installedApps != null) {
+            val appArr = JSONArray()
+            installedApps.take(120).forEach { app ->
+                appArr.put(
+                    JSONObject().put(
+                        "mapValue",
+                        JSONObject().put(
+                            "fields",
+                            JSONObject()
+                                .put("packageId", strVal(app.packageId))
+                                .put("name", strVal(app.name))
+                                .put("version", strVal(app.version))
+                                .put("publisher", strVal(app.publisher))
+                                .put("category", strVal(app.category))
+                                .put("executablePath", strVal(app.packageId))
+                                .put("installLocation", strVal("Android PackageManager"))
+                                .put("platform", strVal("android"))
+                                .put("isSystemApp", boolVal(app.isSystemApp))
+                        )
+                    )
+                )
+            }
+            bodyFields.put("installedApps", JSONObject().put("arrayValue", JSONObject().put("values", appArr)))
+        }
+
+        sendJsonRequest("PATCH", url, idToken, JSONObject().put("fields", bodyFields))
+    }
+
+    fun fetchNexDeployments(identity: AgentIdentity, idToken: String): List<NexDeploymentRecord> {
+        val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}/nexDeployments?pageSize=15"
+        val resp = runCatching { sendJsonRequest("GET", url, idToken, null) }.getOrNull() ?: return emptyList()
+        val docs = resp.optJSONArray("documents") ?: return emptyList()
+        val list = mutableListOf<NexDeploymentRecord>()
+        for (i in 0 until docs.length()) {
+            val d = docs.optJSONObject(i) ?: continue
+            val name = d.optString("name", "")
+            val depId = name.substringAfterLast("/")
+            val f = d.optJSONObject("fields") ?: continue
+            list.add(
+                NexDeploymentRecord(
+                    deploymentId = depId,
+                    policyId = getStr(f, "policyId"),
+                    policyVersion = f.optJSONObject("policyVersion")?.optString("integerValue")?.toIntOrNull() ?: 1,
+                    rollbackAuthorized = getBool(f, "rollbackAuthorized"),
+                    targetEndpointId = getStr(f, "targetEndpointId"),
+                    mode = getStr(f, "mode"),
+                    nonce = getStr(f, "nonce"),
+                    payloadSha256 = getStr(f, "payloadSha256"),
+                    signatureHmac = getStr(f, "signatureHmac"),
+                    canonicalPayload = getStr(f, "canonicalPayload"),
+                    expiresAtIso = getTime(f, "expiresAt"),
+                    createdBy = getStr(f, "createdBy")
+                )
+            )
+        }
+        return list
+    }
+
+    fun uploadNexAck(identity: AgentIdentity, idToken: String, ack: NexComplianceAck) {
+        val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}/nexAcks?documentId=${ack.ackId}"
+        val payload = JSONObject().put(
+            "fields",
+            JSONObject()
+                .put("endpointId", strVal(ack.endpointId))
+                .put("deploymentId", strVal(ack.deploymentId))
+                .put("policyId", strVal(ack.policyId))
+                .put("policyVersion", intVal(ack.policyVersion.toLong()))
+                .put("mode", strVal(ack.mode))
+                .put("state", strVal(ack.state))
+                .put("enforcementMethod", strVal(ack.enforcementMethod))
+                .put("message", strVal(ack.message))
+                .put("blockedAppCount", intVal(ack.blockedAppCount.toLong()))
+                .put("allowedAppCount", intVal(ack.allowedAppCount.toLong()))
+                .put("acknowledgedAt", tsVal(ack.acknowledgedAtIso))
+        )
+        sendIdempotentCreate(url, idToken, payload)
+    }
+
+    private fun getStrArray(f: JSONObject, k: String): List<String> {
+        val arr = f.optJSONObject(k)?.optJSONObject("arrayValue")?.optJSONArray("values") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { idx ->
+            arr.optJSONObject(idx)?.optString("stringValue")?.takeIf { it.isNotBlank() }
+        }
     }
 
     private fun sendIdempotentCreate(url: String, idToken: String, payload: JSONObject) {

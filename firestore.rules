@@ -102,7 +102,8 @@ service cloud.firestore {
               'syncState', 'pendingQueueCount', 'latestMetrics',
               'networkInterfaces', 'activeConnections', 'firewallEnabled',
               'agentIntegrityHash', 'deviceSensors',
-              'processTree', 'fimSummary', 'loginEvents'
+              'processTree', 'fimSummary', 'loginEvents',
+              'installedApps', 'nexState'
             ])
             && request.resource.data.lastSeenAt is timestamp);
 
@@ -153,7 +154,7 @@ service cloud.firestore {
               'enable_firewall_profile',
               'isolate_host', 'unisolate_host',
               'query_status', 'sync_now', 'unenroll_agent', 'lock_screen',
-              'configure_telegram', 'run_fim_scan', 'update_fim_paths'
+              'configure_telegram', 'run_fim_scan', 'update_fim_paths', 'configure_nex_key'
             ]
             && request.resource.data.createdBy == uid
             && request.resource.data.expiresAt is timestamp
@@ -171,6 +172,40 @@ service cloud.firestore {
             && request.resource.data.acknowledgedAt is timestamp;
           allow update, delete: if isOwner(uid);
         }
+
+        // Sentinel NEX managed-environment deployments (written ONLY by owner; read-only by agent)
+        match /nexDeployments/{deploymentId} {
+          allow read: if isOwner(uid) || isEnrolledAgent(uid, endpointId);
+          allow create, update: if isOwner(uid)
+            && request.resource.data.targetEndpointId == endpointId
+            && request.resource.data.mode in ['normal', 'protected']
+            && request.resource.data.policyVersion is int
+            && request.resource.data.policyVersion >= 1
+            && request.resource.data.nonce is string
+            && request.resource.data.payloadSha256 is string
+            && request.resource.data.createdBy == uid
+            && request.resource.data.expiresAt is timestamp;
+          allow delete: if isOwner(uid);
+        }
+
+        // Sentinel NEX compliance & transition acknowledgements (create-only by agent)
+        match /nexAcks/{ackId} {
+          allow read: if isOwner(uid);
+          allow create: if isEnrolledAgent(uid, endpointId)
+            && request.resource.data.endpointId == endpointId
+            && request.resource.data.deploymentId is string
+            && request.resource.data.state in [
+              'pending_offline', 'received', 'enforced',
+              'partial', 'rejected', 'expired', 'failed', 'rolled_back'
+            ]
+            && request.resource.data.acknowledgedAt is timestamp;
+          allow update, delete: if isOwner(uid);
+        }
+      }
+
+      // Reusable Sentinel NEX policy library (owner-only)
+      match /nexPolicies/{nexPolicyId} {
+        allow read, create, update, delete: if isOwner(uid);
       }
 
       // Owner-only private console settings (security timeout, private AI config)

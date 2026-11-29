@@ -17,6 +17,7 @@ object PolicyValidator {
         "configure_telegram",
         "run_fim_scan",
         "update_fim_paths",
+        "configure_nex_key",
         "query_status",
         "block_ip",
         "unblock_ip",

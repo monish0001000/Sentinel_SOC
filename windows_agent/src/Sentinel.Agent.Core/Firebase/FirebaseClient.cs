@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Sentinel.Agent.Core.Models;
+using Sentinel.Agent.Core.Nex;
 
 namespace Sentinel.Agent.Core.Firebase;
 
@@ -171,15 +172,27 @@ public sealed class FirebaseClient : IDisposable
         };
     }
 
-    public async Task UploadHeartbeatAsync(AgentIdentity identity, string idToken, SystemTelemetrySnapshot snap, int pendingQueueCount, string syncState, CancellationToken ct)
+    public async Task UploadHeartbeatAsync(
+        AgentIdentity identity,
+        string idToken,
+        SystemTelemetrySnapshot snap,
+        int pendingQueueCount,
+        string syncState,
+        CancellationToken ct,
+        List<InstalledAppRecord>? installedApps = null,
+        NexEndpointState? nexState = null)
     {
-        var mask = string.Join("&", new[]
+        var maskFields = new List<string>
         {
             "hostname", "osVersion", "osBuild", "agentVersion", "lastSeenAt",
             "uptimeSeconds", "status", "healthState", "syncState",
             "pendingQueueCount", "latestMetrics", "activeConnections", "firewallEnabled", "agentIntegrityHash", "deviceSensors",
             "processTree", "fimSummary", "loginEvents"
-        }.Select(f => $"updateMask.fieldPaths={f}"));
+        };
+        if (installedApps != null) maskFields.Add("installedApps");
+        if (nexState != null) maskFields.Add("nexState");
+
+        var mask = string.Join("&", maskFields.Select(f => $"updateMask.fieldPaths={f}"));
 
         var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}?{mask}";
 
@@ -281,90 +294,128 @@ public sealed class FirebaseClient : IDisposable
             ["recentChanges"] = new { arrayValue = new { values = fimChanges } }
         };
 
-        var payload = new
+        var payloadFields = new Dictionary<string, object>
         {
-            fields = new
+            ["hostname"] = StringVal(snap.Hostname),
+            ["osVersion"] = StringVal(snap.OsVersion),
+            ["osBuild"] = StringVal(snap.OsBuild),
+            ["agentVersion"] = StringVal(snap.AgentVersion),
+            ["agentIntegrityHash"] = StringVal(snap.AgentIntegrityHash),
+            ["lastSeenAt"] = TimestampVal(snap.CapturedAt),
+            ["uptimeSeconds"] = IntVal(snap.UptimeSeconds),
+            ["status"] = StringVal(AgentHealthStates.Online),
+            ["healthState"] = StringVal(AgentHealthStates.Online),
+            ["syncState"] = StringVal(syncState),
+            ["pendingQueueCount"] = IntVal(pendingQueueCount),
+            ["firewallEnabled"] = BoolVal(snap.FirewallEnabled),
+            ["deviceSensors"] = new
             {
-                hostname = StringVal(snap.Hostname),
-                osVersion = StringVal(snap.OsVersion),
-                osBuild = StringVal(snap.OsBuild),
-                agentVersion = StringVal(snap.AgentVersion),
-                agentIntegrityHash = StringVal(snap.AgentIntegrityHash),
-                lastSeenAt = TimestampVal(snap.CapturedAt),
-                uptimeSeconds = IntVal(snap.UptimeSeconds),
-                status = StringVal(AgentHealthStates.Online),
-                healthState = StringVal(AgentHealthStates.Online),
-                syncState = StringVal(syncState),
-                pendingQueueCount = IntVal(pendingQueueCount),
-                firewallEnabled = BoolVal(snap.FirewallEnabled),
-                deviceSensors = new
+                mapValue = new
                 {
-                    mapValue = new
+                    fields = new Dictionary<string, object>
                     {
-                        fields = new Dictionary<string, object>
-                        {
-                            ["batteryPercent"] = snap.BatteryPercent.HasValue ? IntVal(snap.BatteryPercent.Value) : new { nullValue = (string?)null },
-                            ["isCharging"] = snap.IsCharging.HasValue ? BoolVal(snap.IsCharging.Value) : new { nullValue = (string?)null },
-                            ["powerSource"] = StringVal(snap.PowerSource),
-                            ["cameraInUse"] = BoolVal(snap.CameraInUse),
-                            ["cameraApp"] = StringVal(snap.CameraApp),
-                            ["microphoneInUse"] = BoolVal(snap.MicrophoneInUse),
-                            ["microphoneApp"] = StringVal(snap.MicrophoneApp),
-                            ["locationStatus"] = StringVal(snap.LocationStatus),
-                            ["firewallProfilesSummary"] = StringVal(snap.FirewallProfilesSummary),
-                            ["hostIsolated"] = BoolVal(snap.HostIsolated)
-                        }
+                        ["batteryPercent"] = snap.BatteryPercent.HasValue ? IntVal(snap.BatteryPercent.Value) : new { nullValue = (string?)null },
+                        ["isCharging"] = snap.IsCharging.HasValue ? BoolVal(snap.IsCharging.Value) : new { nullValue = (string?)null },
+                        ["powerSource"] = StringVal(snap.PowerSource),
+                        ["cameraInUse"] = BoolVal(snap.CameraInUse),
+                        ["cameraApp"] = StringVal(snap.CameraApp),
+                        ["microphoneInUse"] = BoolVal(snap.MicrophoneInUse),
+                        ["microphoneApp"] = StringVal(snap.MicrophoneApp),
+                        ["locationStatus"] = StringVal(snap.LocationStatus),
+                        ["firewallProfilesSummary"] = StringVal(snap.FirewallProfilesSummary),
+                        ["hostIsolated"] = BoolVal(snap.HostIsolated)
                     }
-                },
-                activeConnections = new
+                }
+            },
+            ["activeConnections"] = new { arrayValue = new { values = connectionValues } },
+            ["processTree"] = new { arrayValue = new { values = processValues } },
+            ["loginEvents"] = new { arrayValue = new { values = loginValues } },
+            ["fimSummary"] = new { mapValue = new { fields = fimFields } },
+            ["latestMetrics"] = new
+            {
+                mapValue = new
                 {
-                    arrayValue = new
+                    fields = new
                     {
-                        values = connectionValues
-                    }
-                },
-                processTree = new
-                {
-                    arrayValue = new
-                    {
-                        values = processValues
-                    }
-                },
-                loginEvents = new
-                {
-                    arrayValue = new
-                    {
-                        values = loginValues
-                    }
-                },
-                fimSummary = new
-                {
-                    mapValue = new
-                    {
-                        fields = fimFields
-                    }
-                },
-                latestMetrics = new
-                {
-                    mapValue = new
-                    {
-                        fields = new
-                        {
-                            cpuPercent = DoubleVal(snap.CpuPercent),
-                            memoryPercent = DoubleVal(snap.MemoryPercent),
-                            memoryUsedMb = IntVal(snap.MemoryUsedMb),
-                            memoryTotalMb = IntVal(snap.MemoryTotalMb),
-                            diskPercent = DoubleVal(snap.DiskPercent),
-                            diskFreeGb = IntVal(snap.DiskFreeGb),
-                            diskTotalGb = IntVal(snap.DiskTotalGb),
-                            processCount = IntVal(snap.ProcessCount),
-                            networkTxBytesPerSec = IntVal(snap.NetworkBytesSentPerSec),
-                            networkRxBytesPerSec = IntVal(snap.NetworkBytesReceivedPerSec)
-                        }
+                        cpuPercent = DoubleVal(snap.CpuPercent),
+                        memoryPercent = DoubleVal(snap.MemoryPercent),
+                        memoryUsedMb = IntVal(snap.MemoryUsedMb),
+                        memoryTotalMb = IntVal(snap.MemoryTotalMb),
+                        diskPercent = DoubleVal(snap.DiskPercent),
+                        diskFreeGb = IntVal(snap.DiskFreeGb),
+                        diskTotalGb = IntVal(snap.DiskTotalGb),
+                        processCount = IntVal(snap.ProcessCount),
+                        networkTxBytesPerSec = IntVal(snap.NetworkBytesSentPerSec),
+                        networkRxBytesPerSec = IntVal(snap.NetworkBytesReceivedPerSec)
                     }
                 }
             }
         };
+
+        if (installedApps != null)
+        {
+            var appVals = installedApps.Take(120).Select(a => new
+            {
+                mapValue = new
+                {
+                    fields = new
+                    {
+                        packageId = StringVal(a.PackageId),
+                        name = StringVal(a.Name),
+                        version = StringVal(a.Version),
+                        publisher = StringVal(a.Publisher),
+                        category = StringVal(a.Category),
+                        executablePath = StringVal(a.ExecutablePath),
+                        installLocation = StringVal(a.InstallLocation),
+                        platform = StringVal(a.Platform),
+                        isSystemApp = BoolVal(a.IsSystemApp)
+                    }
+                }
+            }).ToArray();
+            payloadFields["installedApps"] = new { arrayValue = new { values = appVals } };
+        }
+
+        if (nexState != null)
+        {
+            payloadFields["nexState"] = new
+            {
+                mapValue = new
+                {
+                    fields = new Dictionary<string, object>
+                    {
+                        ["mode"] = StringVal(nexState.Mode),
+                        ["activePolicyId"] = StringVal(nexState.ActivePolicyId),
+                        ["activePolicyVersion"] = IntVal(nexState.ActivePolicyVersion),
+                        ["lastDeploymentId"] = StringVal(nexState.LastDeploymentId),
+                        ["enforcementStatus"] = StringVal(nexState.EnforcementStatus),
+                        ["enforcementMethod"] = StringVal(nexState.EnforcementMethod),
+                        ["complianceDetail"] = StringVal(nexState.ComplianceDetail),
+                        ["lastTransitionAt"] = TimestampVal(nexState.LastTransitionAt ?? DateTimeOffset.UtcNow),
+                        ["capabilities"] = new
+                        {
+                            mapValue = new
+                            {
+                                fields = new
+                                {
+                                    platform = StringVal(nexState.Capabilities.Platform),
+                                    windowsEdition = StringVal(nexState.Capabilities.WindowsEdition),
+                                    editionFamily = StringVal(nexState.Capabilities.EditionFamily),
+                                    isElevatedService = BoolVal(nexState.Capabilities.IsElevatedService),
+                                    appLockerSupported = BoolVal(nexState.Capabilities.AppLockerSupported),
+                                    appIdSvcRunning = BoolVal(nexState.Capabilities.AppIdSvcRunning),
+                                    shellLauncherSupported = BoolVal(nexState.Capabilities.ShellLauncherSupported),
+                                    registryPoliciesSupported = BoolVal(nexState.Capabilities.RegistryPoliciesSupported),
+                                    processGuardSupported = BoolVal(nexState.Capabilities.ProcessGuardSupported),
+                                    summaryNote = StringVal(nexState.Capabilities.SummaryNote)
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+        }
+
+        var payload = new { fields = payloadFields };
 
         await SendFirestoreRequestAsync(HttpMethod.Patch, url, idToken, payload, ct);
     }
@@ -494,6 +545,76 @@ public sealed class FirebaseClient : IDisposable
             }
         }
         return policies;
+    }
+
+    public async Task<List<NexDeploymentRecord>> FetchNexDeploymentsAsync(AgentIdentity identity, string idToken, CancellationToken ct)
+    {
+        var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/nexDeployments?pageSize=15";
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", idToken);
+
+        using var resp = await _http.SendAsync(req, ct);
+        if (!resp.IsSuccessStatusCode) return new();
+
+        var json = await resp.Content.ReadAsStringAsync(ct);
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("documents", out var docs))
+            return new();
+
+        var list = new List<NexDeploymentRecord>();
+        foreach (var d in docs.EnumerateArray())
+        {
+            try
+            {
+                var name = d.GetProperty("name").GetString()!;
+                var depId = name.Split('/').Last();
+                var f = d.GetProperty("fields");
+                list.Add(new NexDeploymentRecord
+                {
+                    DeploymentId = depId,
+                    PolicyId = GetStr(f, "policyId"),
+                    PolicyVersion = GetOptInt(f, "policyVersion") ?? 1,
+                    RollbackAuthorized = GetBool(f, "rollbackAuthorized"),
+                    TargetEndpointId = GetStr(f, "targetEndpointId"),
+                    Mode = GetStr(f, "mode"),
+                    Nonce = GetStr(f, "nonce"),
+                    PayloadSha256 = GetStr(f, "payloadSha256"),
+                    SignatureHmac = GetStr(f, "signatureHmac"),
+                    CanonicalPayload = GetStr(f, "canonicalPayload"),
+                    ExpiresAt = GetTime(f, "expiresAt"),
+                    CreatedAt = GetTime(f, "createdAt"),
+                    CreatedBy = GetStr(f, "createdBy")
+                });
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Skipping malformed nexDeployment document");
+            }
+        }
+        return list;
+    }
+
+    public async Task UploadNexAckAsync(AgentIdentity identity, string idToken, NexComplianceAck ack, CancellationToken ct)
+    {
+        var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/nexAcks?documentId={Uri.EscapeDataString(ack.AckId)}";
+        var payload = new
+        {
+            fields = new
+            {
+                endpointId = StringVal(ack.EndpointId),
+                deploymentId = StringVal(ack.DeploymentId),
+                policyId = StringVal(ack.PolicyId),
+                policyVersion = IntVal(ack.PolicyVersion),
+                mode = StringVal(ack.Mode),
+                state = StringVal(ack.State),
+                enforcementMethod = StringVal(ack.EnforcementMethod),
+                message = StringVal(ack.Message),
+                blockedAppCount = IntVal(ack.BlockedAppCount),
+                allowedAppCount = IntVal(ack.AllowedAppCount),
+                acknowledgedAt = TimestampVal(ack.AcknowledgedAt)
+            }
+        };
+        await SendFirestoreCreateIdempotentAsync(url, idToken, payload, ct);
     }
 
     private async Task SendFirestoreCreateIdempotentAsync(string url, string idToken, object payload, CancellationToken ct)

@@ -6,6 +6,7 @@ using Sentinel.Agent.Core.Detection;
 using Sentinel.Agent.Core.Firebase;
 using Sentinel.Agent.Core.Firewall;
 using Sentinel.Agent.Core.Models;
+using Sentinel.Agent.Core.Nex;
 using Sentinel.Agent.Core.Security;
 using Sentinel.Agent.Core.Storage;
 using Sentinel.Agent.Core.Sync;
@@ -56,6 +57,9 @@ public sealed class AgentWorker : BackgroundService
         var telemetryCollector = new SystemTelemetryCollector();
         var fimMonitor = new FileIntegrityMonitor(queueStore);
         var firewallManager = new SafeFirewallManager(config);
+        var installDir = AppContext.BaseDirectory.TrimEnd('\\');
+        var nexEnforcer = new WindowsNexEnforcer(_dataDir, installDir);
+        nexEnforcer.RestoreCachedPolicyIfAny(queueStore.GetStateValue("nex_active_policy"));
         var backoff = new BackoffPolicy(TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(10));
 
         AgentIdentity? identity = await EnsureEnrolledAsync(config, identityStore, firebase, telemetryCollector, backoff, stoppingToken);
@@ -74,6 +78,8 @@ public sealed class AgentWorker : BackgroundService
 
         var lastHistorical = DateTimeOffset.MinValue;
         var lastFimScan = DateTimeOffset.MinValue;
+        var lastAppInventory = DateTimeOffset.MinValue;
+        List<InstalledAppRecord>? latestInstalledApps = null;
         var nextSyncAllowedAt = DateTimeOffset.MinValue;
 
         // Run initial fast FIM baseline scan immediately on service startup
@@ -113,6 +119,39 @@ public sealed class AgentWorker : BackgroundService
                 snapshot.FimSummary = fimMonitor.LastSummary;
                 snapshot.LoginEvents = secMonitor.GetRecentLoginEvents();
 
+                // Check Sentinel NEX Local Emergency Recovery signal & active process guard
+                if (nexEnforcer.CheckLocalEmergencyRecoverySignal(identity.EndpointId, out var recoveryNote))
+                {
+                    queueStore.SetStateValue("nex_active_policy", string.Empty);
+                    var recAck = new NexComplianceAck
+                    {
+                        AckId = $"recovery_{now.ToUnixTimeMilliseconds()}",
+                        DeploymentId = "local_recovery",
+                        EndpointId = identity.EndpointId,
+                        PolicyId = "recovery",
+                        PolicyVersion = 0,
+                        Mode = "normal",
+                        State = "rolled_back",
+                        EnforcementMethod = "LocalEmergencyRecovery",
+                        Message = recoveryNote,
+                        AcknowledgedAt = DateTimeOffset.UtcNow
+                    };
+                    queueStore.Enqueue(QueueItemType.NexAck, recAck.AckId, JsonSerializer.Serialize(recAck));
+                }
+
+                foreach (var nexAlert in nexEnforcer.EnforceActiveProcessGuard(identity.EndpointId))
+                {
+                    queueStore.Enqueue(QueueItemType.Alert, nexAlert.IdempotencyKey, JsonSerializer.Serialize(nexAlert));
+                }
+
+                List<InstalledAppRecord>? appsToUpload = null;
+                if ((now - lastAppInventory).TotalSeconds >= 120 || latestInstalledApps == null)
+                {
+                    lastAppInventory = now;
+                    latestInstalledApps = WindowsAppInventoryCollector.DiscoverInstalledApps(120);
+                    appsToUpload = latestInstalledApps;
+                }
+
                 // Ingest completed post-lock unlock camera alerts from interactive desktop watcher
                 IngestUnlockWatchResults(identity.EndpointId, queueStore);
 
@@ -133,10 +172,22 @@ public sealed class AgentWorker : BackgroundService
                         // 1. Drain durable queue (Alerts, PolicyAcks, Historical Samples)
                         await DrainQueueAsync(firebase, identity, idToken, queueStore, stoppingToken);
 
-                        // 2. Upload current heartbeat & latest metrics
+                        // 2. Upload current heartbeat & latest metrics (+ NEX state & periodic app inventory)
                         var pending = queueStore.GetPendingCount();
                         var syncState = pending == 0 ? AgentSyncStates.Synced : AgentSyncStates.Syncing;
-                        await firebase.UploadHeartbeatAsync(identity, idToken, snapshot, pending, syncState, stoppingToken);
+                        await firebase.UploadHeartbeatAsync(
+                            identity,
+                            idToken,
+                            snapshot,
+                            pending,
+                            syncState,
+                            stoppingToken,
+                            appsToUpload,
+                            nexEnforcer.CurrentState);
+
+                        // 3. Poll & evaluate Sentinel NEX Managed Environment deployments
+                        await PollAndApplyNexDeploymentsAsync(
+                            firebase, nexEnforcer, identity, idToken, queueStore, config, stoppingToken);
 
                         // 3. Poll & evaluate desired firewall / control policies
                         var unenrollRequested = await PollAndApplyPoliciesAsync(
@@ -262,6 +313,10 @@ public sealed class AgentWorker : BackgroundService
                             var sample = JsonSerializer.Deserialize<SystemTelemetrySnapshot>(item.PayloadJson);
                             if (sample != null) await firebase.UploadTelemetrySampleAsync(identity, idToken, sample, ct);
                             break;
+                        case QueueItemType.NexAck:
+                            var nexAck = JsonSerializer.Deserialize<NexComplianceAck>(item.PayloadJson);
+                            if (nexAck != null) await firebase.UploadNexAckAsync(identity, idToken, nexAck, ct);
+                            break;
                     }
                     completedIds.Add(item.Id);
                 }
@@ -296,7 +351,7 @@ public sealed class AgentWorker : BackgroundService
         {
             if (_processedPolicies.Contains(policy.PolicyId)) continue;
 
-            if (policy.Action is "sync_now" or "unenroll_agent" or "lock_screen" or "configure_telegram" or "run_fim_scan" or "update_fim_paths")
+            if (policy.Action is "sync_now" or "unenroll_agent" or "lock_screen" or "configure_telegram" or "run_fim_scan" or "update_fim_paths" or "configure_nex_key")
             {
                 var (valid, reason) = firewallManager.ValidatePolicy(policy, identity.EndpointId);
                 PolicyAck ack;
@@ -364,6 +419,36 @@ public sealed class AgentWorker : BackgroundService
                         Message = $"Telemetry synced: CPU {fresh.CpuPercent:F1}%, RAM {fresh.MemoryPercent:F1}%, {fresh.ProcessTree.Count} process nodes, {fresh.ActiveConnections.Count} sockets.",
                         AcknowledgedAt = DateTimeOffset.UtcNow
                     };
+                }
+                else if (policy.Action == "configure_nex_key")
+                {
+                    var keyVal = policy.TargetPaths.FirstOrDefault() ?? policy.RuleName;
+                    if (!string.IsNullOrWhiteSpace(keyVal))
+                    {
+                        identity.NexSigningKey = keyVal.Trim();
+                        identityStore.Save(identity);
+                        ack = new PolicyAck
+                        {
+                            AckId = $"{policy.PolicyId}_applied",
+                            PolicyId = policy.PolicyId,
+                            EndpointId = identity.EndpointId,
+                            State = "applied",
+                            Message = "Sentinel NEX HMAC signing key stored inside DPAPI-protected identity.",
+                            AcknowledgedAt = DateTimeOffset.UtcNow
+                        };
+                    }
+                    else
+                    {
+                        ack = new PolicyAck
+                        {
+                            AckId = $"{policy.PolicyId}_rejected",
+                            PolicyId = policy.PolicyId,
+                            EndpointId = identity.EndpointId,
+                            State = "rejected",
+                            Message = "Missing NEX signing key material.",
+                            AcknowledgedAt = DateTimeOffset.UtcNow
+                        };
+                    }
                 }
                 else if (policy.Action == "configure_telegram")
                 {
@@ -488,6 +573,67 @@ public sealed class AgentWorker : BackgroundService
             }
         }
         return false;
+    }
+
+    private async Task PollAndApplyNexDeploymentsAsync(
+        FirebaseClient firebase,
+        WindowsNexEnforcer nexEnforcer,
+        AgentIdentity identity,
+        string idToken,
+        DurableQueueStore queueStore,
+        AgentConfig config,
+        CancellationToken ct)
+    {
+        var deployments = await firebase.FetchNexDeploymentsAsync(identity, idToken, ct);
+        var hmacKey = !string.IsNullOrWhiteSpace(identity.NexSigningKey)
+            ? identity.NexSigningKey
+            : config.NexSigningKey;
+
+        foreach (var dep in deployments.OrderBy(d => d.CreatedAt))
+        {
+            if (_processedPolicies.Contains($"nex:{dep.DeploymentId}")) continue;
+
+            var validation = NexPolicyValidator.ValidateDeployment(
+                dep,
+                identity.EndpointId,
+                nexEnforcer.CurrentState.ActivePolicyVersion,
+                hmacKey,
+                nonce => queueStore.HasSeenNexNonce(nonce));
+
+            NexComplianceAck ack;
+            if (!validation.Valid || validation.Payload == null)
+            {
+                ack = new NexComplianceAck
+                {
+                    AckId = $"{dep.DeploymentId}_{validation.State}",
+                    DeploymentId = dep.DeploymentId,
+                    EndpointId = identity.EndpointId,
+                    PolicyId = dep.PolicyId,
+                    PolicyVersion = dep.PolicyVersion,
+                    Mode = dep.Mode,
+                    State = validation.State,
+                    EnforcementMethod = "ValidationGate",
+                    Message = validation.Reason,
+                    AcknowledgedAt = DateTimeOffset.UtcNow
+                };
+            }
+            else
+            {
+                queueStore.RecordNexNonce(dep.Nonce);
+                ack = nexEnforcer.ApplyPolicy(identity.EndpointId, dep.DeploymentId, validation.Payload);
+                queueStore.SetStateValue("nex_active_policy", dep.CanonicalPayload);
+            }
+
+            _processedPolicies.Add($"nex:{dep.DeploymentId}");
+            try
+            {
+                await firebase.UploadNexAckAsync(identity, idToken, ack, ct);
+            }
+            catch
+            {
+                queueStore.Enqueue(QueueItemType.NexAck, ack.AckId, JsonSerializer.Serialize(ack));
+            }
+        }
     }
 
     private void IngestUnlockWatchResults(string endpointId, DurableQueueStore queueStore)

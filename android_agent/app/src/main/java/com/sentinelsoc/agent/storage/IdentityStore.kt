@@ -26,6 +26,7 @@ class IdentityStore(context: Context) {
             put("armedUnlockCapture", config.armedUnlockCapture)
             if (!config.armedPolicyId.isNullOrBlank()) put("armedPolicyId", config.armedPolicyId)
             put("armedPhotoCount", config.armedPhotoCount)
+            if (!config.nexSigningKey.isNullOrBlank()) put("nexSigningKey", config.nexSigningKey)
         }
         configFile.writeText(obj.toString(2))
     }
@@ -51,7 +52,8 @@ class IdentityStore(context: Context) {
                 captureOnUnlock = obj.optBoolean("captureOnUnlock", true),
                 armedUnlockCapture = obj.optBoolean("armedUnlockCapture", false),
                 armedPolicyId = obj.optString("armedPolicyId", "").takeIf { it.isNotBlank() },
-                armedPhotoCount = obj.optInt("armedPhotoCount", 3)
+                armedPhotoCount = obj.optInt("armedPhotoCount", 3),
+                nexSigningKey = obj.optString("nexSigningKey", "").takeIf { it.isNotBlank() }
             )
         }.getOrNull()
     }

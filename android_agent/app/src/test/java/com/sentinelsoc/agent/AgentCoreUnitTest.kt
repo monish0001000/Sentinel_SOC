@@ -3,6 +3,10 @@ package com.sentinelsoc.agent
 import com.sentinelsoc.agent.collector.SocketTableParser
 import com.sentinelsoc.agent.model.EnrollmentBundleParser
 import com.sentinelsoc.agent.model.FirewallPolicy
+import com.sentinelsoc.agent.nex.NexAppRule
+import com.sentinelsoc.agent.nex.NexDeploymentRecord
+import com.sentinelsoc.agent.nex.NexPolicyValidator
+import com.sentinelsoc.agent.nex.NexScheduleEvaluator
 import com.sentinelsoc.agent.policy.PolicyValidator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,6 +15,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
+import java.time.LocalDateTime
 
 class AgentCoreUnitTest {
 
@@ -80,5 +85,72 @@ class AgentCoreUnitTest {
 
         val expired = sync.copy(expiresAtIso = Instant.now().minusSeconds(10).toString())
         assertEquals("expired", PolicyValidator.validate(expired, "ep1").state)
+    }
+
+    @Test
+    fun nexPolicyValidator_enforcesSha256HmacReplayRollbackAndExpiry() {
+        val future = Instant.now().plusSeconds(900).toString()
+        val now = Instant.now().toString()
+        val keyHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+        val canonical = """
+            {"policyId":"pol-nex-1","policyVersion":3,"rollbackAuthorized":false,"targetEndpointId":"ep-android-1","targetPlatform":"android","mode":"protected","nonce":"nonce-1234567890","issuedAtIso":"$now","expiresAtIso":"$future","recoveryPinSha256":"","apps":[{"packageId":"com.android.chrome","name":"Chrome","visible":true,"allowed":true,"blocked":false,"order":0}],"restrictions":{"kioskTitle":"NEX Lab"}}
+        """.trimIndent()
+        val sha = NexPolicyValidator.sha256Hex(canonical)
+        val mac = NexPolicyValidator.hmacSha256Hex(keyHex, canonical)
+
+        val validDep = NexDeploymentRecord(
+            deploymentId = "dep-1",
+            policyId = "pol-nex-1",
+            policyVersion = 3,
+            rollbackAuthorized = false,
+            targetEndpointId = "ep-android-1",
+            mode = "protected",
+            nonce = "nonce-1234567890",
+            payloadSha256 = sha,
+            signatureHmac = mac,
+            canonicalPayload = canonical,
+            expiresAtIso = future,
+            createdBy = "owner-1"
+        )
+
+        val ok = NexPolicyValidator.validate(validDep, "ep-android-1", activeVersion = 2, hmacKeyHex = keyHex, hasSeenNonce = { false })
+        assertTrue(ok.valid)
+        assertEquals("protected", ok.payload?.mode)
+
+        // Replay blocked
+        val replay = NexPolicyValidator.validate(validDep, "ep-android-1", activeVersion = 2, hmacKeyHex = keyHex, hasSeenNonce = { true })
+        assertFalse(replay.valid)
+        assertTrue(replay.reason.contains("Replay"))
+
+        // Tampered HMAC rejected
+        val badMac = NexPolicyValidator.validate(validDep.copy(signatureHmac = "deadbeef"), "ep-android-1", activeVersion = 2, hmacKeyHex = keyHex, hasSeenNonce = { false })
+        assertFalse(badMac.valid)
+        assertTrue(badMac.reason.contains("HMAC"))
+
+        // Rollback blocked when activeVersion > policyVersion and rollbackAuthorized=false
+        val rollbackBlocked = NexPolicyValidator.validate(validDep, "ep-android-1", activeVersion = 5, hmacKeyHex = keyHex, hasSeenNonce = { false })
+        assertFalse(rollbackBlocked.valid)
+        assertTrue(rollbackBlocked.reason.contains("Rollback"))
+    }
+
+    @Test
+    fun nexScheduleEvaluator_respectsAllowedWindowAndDayOfWeek() {
+        // 2026-11-30 is Monday (dayOfWeek.value = 1 -> sunZero = 1)
+        val mondayNoon = LocalDateTime.of(2026, 11, 30, 12, 0)
+        val mondayNight = LocalDateTime.of(2026, 11, 30, 22, 0)
+
+        val rule = NexAppRule(
+            packageId = "com.example.work",
+            name = "Work",
+            allowed = true,
+            blocked = false,
+            scheduleEnabled = true,
+            scheduleDays = listOf(1, 2, 3, 4, 5),
+            scheduleStartHHmm = "09:00",
+            scheduleEndHHmm = "18:00"
+        )
+        assertTrue(NexScheduleEvaluator.isAllowedNow(rule, mondayNoon))
+        assertFalse(NexScheduleEvaluator.isAllowedNow(rule, mondayNight))
+        assertFalse(NexScheduleEvaluator.isAllowedNow(rule.copy(blocked = true), mondayNoon))
     }
 }

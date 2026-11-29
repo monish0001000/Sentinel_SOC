@@ -28,6 +28,10 @@ import com.sentinelsoc.agent.model.AgentIdentity
 import com.sentinelsoc.agent.model.PolicyAck
 import com.sentinelsoc.agent.model.SecurityAlert
 import com.sentinelsoc.agent.model.SystemTelemetrySnapshot
+import com.sentinelsoc.agent.nex.AndroidAppInventoryCollector
+import com.sentinelsoc.agent.nex.AndroidNexEnforcer
+import com.sentinelsoc.agent.nex.NexComplianceAck
+import com.sentinelsoc.agent.nex.NexPolicyValidator
 import com.sentinelsoc.agent.policy.PolicyValidator
 import com.sentinelsoc.agent.security.TelegramUnlockCapture
 import com.sentinelsoc.agent.storage.DurableQueueDb
@@ -55,6 +59,7 @@ class SentinelAgentService : Service() {
         const val ACTION_STOP = "com.sentinelsoc.agent.STOP"
         const val ACTION_SYNC_NOW = "com.sentinelsoc.agent.SYNC_NOW"
         const val ACTION_UNENROLL = "com.sentinelsoc.agent.UNENROLL"
+        const val ACTION_NEX_LOCAL_RECOVERY = "com.sentinelsoc.agent.NEX_LOCAL_RECOVERY"
         private const val CHANNEL_ID = "sentinel_soc_agent"
         private const val NOTIF_ID = 10042
     }
@@ -64,7 +69,10 @@ class SentinelAgentService : Service() {
     private lateinit var identityStore: IdentityStore
     private lateinit var queueDb: DurableQueueDb
     private lateinit var collector: AndroidTelemetryCollector
+    private lateinit var nexEnforcer: AndroidNexEnforcer
     private val processedPolicies = HashSet<String>()
+    private val processedNexDeployments = HashSet<String>()
+    private var lastAppInventoryAtMs = 0L
 
     @Volatile
     private var forceSyncRequested = false
@@ -85,6 +93,10 @@ class SentinelAgentService : Service() {
         identityStore = IdentityStore(applicationContext)
         queueDb = DurableQueueDb(applicationContext)
         collector = AndroidTelemetryCollector(applicationContext)
+        nexEnforcer = AndroidNexEnforcer(applicationContext)
+        nexEnforcer.loadCachedState()?.let {
+            AgentRuntimeState.log("Restored offline Sentinel NEX state: ${it.mode.uppercase()} (v${it.policyVersion})")
+        }
         collector.startSensorMonitors()
         createNotificationChannel()
         val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
@@ -103,9 +115,18 @@ class SentinelAgentService : Service() {
             }
             ACTION_UNENROLL -> {
                 AgentRuntimeState.log("Unenrolling Android endpoint locally...")
+                if (nexEnforcer.currentState.mode == "protected") {
+                    nexEnforcer.restoreNormalMode(
+                        endpointId = identityStore.loadIdentity()?.endpointId ?: "local",
+                        deploymentId = "unenroll_${System.currentTimeMillis()}",
+                        policyId = nexEnforcer.currentState.activePolicyId,
+                        policyVersion = nexEnforcer.currentState.activePolicyVersion
+                    )
+                }
                 identityStore.clearAll()
                 queueDb.clearAll()
                 processedPolicies.clear()
+                processedNexDeployments.clear()
                 AgentRuntimeState.update(
                     running = false,
                     enrolled = false,
@@ -118,8 +139,23 @@ class SentinelAgentService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_NEX_LOCAL_RECOVERY -> {
+                val prev = nexEnforcer.currentState
+                val epId = identityStore.loadIdentity()?.endpointId ?: "local"
+                val ack = nexEnforcer.restoreNormalMode(
+                    endpointId = epId,
+                    deploymentId = "local_recovery_${System.currentTimeMillis()}",
+                    policyId = prev.activePolicyId.ifBlank { "local_recovery" },
+                    policyVersion = prev.activePolicyVersion,
+                    stateOverride = "rolled_back"
+                )
+                queueDb.enqueue(QueueItemType.NEX_ACK, ack.ackId, serializeNexAck(ack))
+                AgentRuntimeState.log("NEX Local Recovery PIN verified — Normal Mode restored.")
+                forceSyncRequested = true
+            }
             ACTION_SYNC_NOW -> {
                 forceSyncRequested = true
+                lastAppInventoryAtMs = 0L
                 AgentRuntimeState.log("Manual sync triggered.")
             }
         }
@@ -323,12 +359,27 @@ class SentinelAgentService : Service() {
                         val pending = queueDb.getPendingCount()
                         val syncState = if (pending == 0) "synced" else "syncing"
                         firebase.uploadHeartbeat(currentId, idToken, snap, pending, syncState)
-                        pushSnapshotToUi(snap, pending, "Online · Synced")
-                        updateNotification("Online · Bat ${snap.batteryPercent ?: "?"}% · ${snap.activeConnections.size} sockets")
+                        val nowMs = System.currentTimeMillis()
+                        val appsToUpload = if (lastAppInventoryAtMs == 0L || nowMs - lastAppInventoryAtMs >= 120_000L) {
+                            lastAppInventoryAtMs = nowMs
+                            AndroidAppInventoryCollector.discoverInstalledApps(applicationContext)
+                        } else null
+                        firebase.uploadNexSnapshot(currentId, idToken, appsToUpload, nexEnforcer.currentState)
+                        pollAndHandleNexDeployments(firebase, currentId, idToken)
+                        pushSnapshotToUi(snap, pending, "Online · NEX ${nexEnforcer.currentState.mode.uppercase()}")
+                        updateNotification("Online · NEX ${nexEnforcer.currentState.mode.uppercase()} · Bat ${snap.batteryPercent ?: "?"}%")
 
                         val unenroll = pollAndHandlePolicies(firebase, currentId, idToken)
                         if (unenroll) {
                             AgentRuntimeState.log("Remote unenroll executed cleanly.")
+                            if (nexEnforcer.currentState.mode == "protected") {
+                                nexEnforcer.restoreNormalMode(
+                                    currentId.endpointId,
+                                    "remote_unenroll_${System.currentTimeMillis()}",
+                                    nexEnforcer.currentState.activePolicyId,
+                                    nexEnforcer.currentState.activePolicyVersion
+                                )
+                            }
                             identityStore.clearAll()
                             queueDb.clearAll()
                             AgentRuntimeState.update(running = false, enrolled = false, endpointId = "", pendingQueueCount = 0, statusText = "Remotely unenrolled")
@@ -388,6 +439,7 @@ class SentinelAgentService : Service() {
                         QueueItemType.ALERT -> firebase.uploadAlert(identity, idToken, deserializeAlert(item.payloadJson))
                         QueueItemType.POLICY_ACK -> firebase.uploadPolicyAck(identity, idToken, deserializeAck(item.payloadJson))
                         QueueItemType.TELEMETRY_SAMPLE -> firebase.uploadTelemetrySample(identity, idToken, deserializeTelemetry(item.payloadJson))
+                        QueueItemType.NEX_ACK -> firebase.uploadNexAck(identity, idToken, deserializeNexAck(item.payloadJson))
                     }
                     doneIds.add(item.id)
                 } catch (e: Exception) {
@@ -536,6 +588,30 @@ class SentinelAgentService : Service() {
                             )
                         }
                     }
+                    "configure_nex_key" -> {
+                        val keyVal = pol.targetPaths.firstOrNull()?.trim() ?: pol.ruleName?.trim().orEmpty()
+                        if (keyVal.isNotBlank()) {
+                            val updatedId = identity.copy(nexSigningKey = keyVal)
+                            identityStore.saveIdentity(updatedId)
+                            PolicyAck(
+                                ackId = "${pol.policyId}_applied",
+                                policyId = pol.policyId,
+                                endpointId = identity.endpointId,
+                                state = "applied",
+                                message = "Android NEX HMAC signing key provisioned locally.",
+                                acknowledgedAtIso = Instant.now().toString()
+                            )
+                        } else {
+                            PolicyAck(
+                                ackId = "${pol.policyId}_rejected",
+                                policyId = pol.policyId,
+                                endpointId = identity.endpointId,
+                                state = "rejected",
+                                message = "Missing NEX signing key value.",
+                                acknowledgedAtIso = Instant.now().toString()
+                            )
+                        }
+                    }
                     "query_status" -> PolicyAck(
                         ackId = "${pol.policyId}_applied",
                         policyId = pol.policyId,
@@ -657,6 +733,92 @@ class SentinelAgentService : Service() {
         put("message", a.message)
         put("acknowledgedAtIso", a.acknowledgedAtIso)
     }.toString()
+
+    private fun pollAndHandleNexDeployments(
+        firebase: FirebaseRestClient,
+        identity: AgentIdentity,
+        idToken: String
+    ) {
+        val deployments = firebase.fetchNexDeployments(identity, idToken)
+        for (dep in deployments) {
+            if (processedNexDeployments.contains(dep.deploymentId)) continue
+
+            val activeVersion = nexEnforcer.currentState.activePolicyVersion
+            val validation = NexPolicyValidator.validate(
+                deployment = dep,
+                currentEndpointId = identity.endpointId,
+                activeVersion = activeVersion,
+                hmacKeyHex = identity.nexSigningKey,
+                hasSeenNonce = { nonce -> queueDb.hasSeenNexNonce(nonce) }
+            )
+
+            val ack = if (!validation.valid || validation.payload == null) {
+                NexComplianceAck(
+                    ackId = "${dep.deploymentId}_${validation.state}",
+                    deploymentId = dep.deploymentId,
+                    endpointId = identity.endpointId,
+                    policyId = dep.policyId,
+                    policyVersion = dep.policyVersion,
+                    mode = dep.mode,
+                    state = validation.state,
+                    enforcementMethod = "Android Validation Gate",
+                    message = validation.reason,
+                    blockedAppCount = 0,
+                    allowedAppCount = 0,
+                    acknowledgedAtIso = Instant.now().toString()
+                )
+            } else {
+                queueDb.recordNexNonce(dep.nonce)
+                val applied = nexEnforcer.applyPolicy(
+                    endpointId = identity.endpointId,
+                    deploymentId = dep.deploymentId,
+                    payload = validation.payload,
+                    rawCanonicalJson = dep.canonicalPayload
+                )
+                AgentRuntimeState.log("NEX -> ${applied.mode.uppercase()} (${applied.state}): ${applied.enforcementMethod}")
+                runCatching { firebase.uploadNexSnapshot(identity, idToken, null, nexEnforcer.currentState) }
+                applied
+            }
+
+            runCatching { firebase.uploadNexAck(identity, idToken, ack) }
+                .onFailure { queueDb.enqueue(QueueItemType.NEX_ACK, ack.ackId, serializeNexAck(ack)) }
+
+            processedNexDeployments.add(dep.deploymentId)
+        }
+    }
+
+    private fun serializeNexAck(a: NexComplianceAck): String = JSONObject().apply {
+        put("ackId", a.ackId)
+        put("deploymentId", a.deploymentId)
+        put("endpointId", a.endpointId)
+        put("policyId", a.policyId)
+        put("policyVersion", a.policyVersion)
+        put("mode", a.mode)
+        put("state", a.state)
+        put("enforcementMethod", a.enforcementMethod)
+        put("message", a.message)
+        put("blockedAppCount", a.blockedAppCount)
+        put("allowedAppCount", a.allowedAppCount)
+        put("acknowledgedAtIso", a.acknowledgedAtIso)
+    }.toString()
+
+    private fun deserializeNexAck(json: String): NexComplianceAck {
+        val o = JSONObject(json)
+        return NexComplianceAck(
+            ackId = o.getString("ackId"),
+            deploymentId = o.getString("deploymentId"),
+            endpointId = o.getString("endpointId"),
+            policyId = o.getString("policyId"),
+            policyVersion = o.optInt("policyVersion", 1),
+            mode = o.optString("mode", "normal"),
+            state = o.optString("state", "enforced"),
+            enforcementMethod = o.optString("enforcementMethod", ""),
+            message = o.optString("message", ""),
+            blockedAppCount = o.optInt("blockedAppCount", 0),
+            allowedAppCount = o.optInt("allowedAppCount", 0),
+            acknowledgedAtIso = o.optString("acknowledgedAtIso", Instant.now().toString())
+        )
+    }
 
     private fun deserializeAck(json: String): PolicyAck {
         val o = JSONObject(json)

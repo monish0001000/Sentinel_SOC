@@ -153,6 +153,49 @@ export interface SecurityIncidentRecord {
   updatedAt: Date;
 }
 
+export interface NexInstalledAppRecord {
+  packageId: string;
+  name: string;
+  version: string;
+  publisher: string;
+  category: string;
+  executablePath: string;
+  installLocation: string;
+  platform: "windows" | "android" | string;
+  isSystemApp: boolean;
+}
+
+export interface NexCapabilityRecord {
+  platform: string;
+  windowsEdition?: string;
+  editionFamily: string;
+  isElevatedService?: boolean;
+  appLockerSupported?: boolean;
+  appIdSvcRunning?: boolean;
+  shellLauncherSupported?: boolean;
+  registryPoliciesSupported?: boolean;
+  processGuardSupported?: boolean;
+  isDeviceOwner?: boolean;
+  isProfileOwner?: boolean;
+  isDeviceAdmin?: boolean;
+  lockTaskPermitted?: boolean;
+  packageSuspensionSupported?: boolean;
+  persistentHomeSupported?: boolean;
+  summaryNote: string;
+}
+
+export interface NexEndpointStateRecord {
+  mode: "normal" | "protected" | string;
+  activePolicyId: string;
+  activePolicyVersion: number;
+  lastDeploymentId: string;
+  enforcementStatus: string;
+  enforcementMethod: string;
+  complianceDetail: string;
+  lastTransitionAt?: Date | null;
+  capabilities?: NexCapabilityRecord;
+}
+
 export interface EndpointRecord {
   id: string;
   endpointId: string;
@@ -173,6 +216,8 @@ export interface EndpointRecord {
   processTree?: ProcessNodeRecord[];
   loginEvents?: LoginEventRecord[];
   fimSummary?: FimSummaryRecord;
+  installedApps?: NexInstalledAppRecord[];
+  nexState?: NexEndpointStateRecord;
   latestMetrics?: {
     cpuPercent: number;
     memoryPercent: number;
@@ -409,6 +454,64 @@ export function subscribeEndpoints(
                   : [],
               }
             : undefined,
+          installedApps: Array.isArray(data.installedApps)
+            ? data.installedApps.map((app: Record<string, unknown>) => ({
+                packageId: String(app.packageId || ""),
+                name: String(app.name || app.packageId || "Application"),
+                version: String(app.version || ""),
+                publisher: String(app.publisher || ""),
+                category: String(app.category || "Application"),
+                executablePath: String(app.executablePath || ""),
+                installLocation: String(app.installLocation || ""),
+                platform: String(app.platform || "windows"),
+                isSystemApp: Boolean(app.isSystemApp),
+              }))
+            : [],
+          nexState: data.nexState
+            ? (() => {
+                const rawTrans = data.nexState.lastTransitionAt as
+                  | { toDate?: () => Date }
+                  | string
+                  | undefined;
+                const transDate =
+                  rawTrans && typeof rawTrans === "object" && typeof rawTrans.toDate === "function"
+                    ? rawTrans.toDate()
+                    : typeof rawTrans === "string"
+                      ? new Date(rawTrans)
+                      : null;
+                const cap = data.nexState.capabilities as Record<string, unknown> | undefined;
+                return {
+                  mode: String(data.nexState.mode || "normal"),
+                  activePolicyId: String(data.nexState.activePolicyId || ""),
+                  activePolicyVersion: Number(data.nexState.activePolicyVersion || 0),
+                  lastDeploymentId: String(data.nexState.lastDeploymentId || ""),
+                  enforcementStatus: String(data.nexState.enforcementStatus || "normal"),
+                  enforcementMethod: String(data.nexState.enforcementMethod || ""),
+                  complianceDetail: String(data.nexState.complianceDetail || ""),
+                  lastTransitionAt: transDate,
+                  capabilities: cap
+                    ? {
+                        platform: String(cap.platform || "unknown"),
+                        windowsEdition: cap.windowsEdition ? String(cap.windowsEdition) : undefined,
+                        editionFamily: String(cap.editionFamily || "Standard"),
+                        isElevatedService: Boolean(cap.isElevatedService),
+                        appLockerSupported: Boolean(cap.appLockerSupported),
+                        appIdSvcRunning: Boolean(cap.appIdSvcRunning),
+                        shellLauncherSupported: Boolean(cap.shellLauncherSupported),
+                        registryPoliciesSupported: Boolean(cap.registryPoliciesSupported),
+                        processGuardSupported: Boolean(cap.processGuardSupported),
+                        isDeviceOwner: Boolean(cap.isDeviceOwner),
+                        isProfileOwner: Boolean(cap.isProfileOwner),
+                        isDeviceAdmin: Boolean(cap.isDeviceAdmin),
+                        lockTaskPermitted: Boolean(cap.lockTaskPermitted),
+                        packageSuspensionSupported: Boolean(cap.packageSuspensionSupported),
+                        persistentHomeSupported: Boolean(cap.persistentHomeSupported),
+                        summaryNote: String(cap.summaryNote || ""),
+                      }
+                    : undefined,
+                };
+              })()
+            : undefined,
           latestMetrics: data.latestMetrics,
         };
       });
@@ -470,7 +573,8 @@ export type EndpointPolicyAction =
   | "lock_screen"
   | "configure_telegram"
   | "run_fim_scan"
-  | "update_fim_paths";
+  | "update_fim_paths"
+  | "configure_nex_key";
 
 export async function createSafeFirewallPolicy(params: {
   ownerUid: string;
@@ -703,7 +807,7 @@ export async function removeEndpointCompletely(
     throw new Error("Sentinel backend storage is not configured.");
   }
 
-  for (const sub of ["alerts", "telemetry", "policies", "policyAcks"]) {
+  for (const sub of ["alerts", "telemetry", "policies", "policyAcks", "nexDeployments", "nexAcks"]) {
     await deleteSubcollectionDocs(ownerUid, endpointId, sub);
   }
 
