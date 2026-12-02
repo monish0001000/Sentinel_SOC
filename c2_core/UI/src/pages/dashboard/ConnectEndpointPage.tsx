@@ -27,27 +27,27 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
 const WINDOWS_RELEASE = {
-  version: "1.4.1",
-  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, NEX Desktop Kiosk + Screen Monitor)",
+  version: "1.5.0",
+  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, Wireshark Capture + Hardened Kiosk + FIM)",
   fileName: "SentinelAgentSetup.exe",
-  fileSize: "193.2 MB (202,597,762 bytes)",
-  sha256: "532a075919831c841177a050077063b35ac727bf314185a85c8460ef12a801c3",
+  fileSize: "193.3 MB (202,656,731 bytes)",
+  sha256: "747f5a2822d76235f4151da831de68ea400b47ce1bea4d0ef628c4279a3cd7f3",
   downloadUrl:
     import.meta.env.VITE_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.4.1/SentinelAgentSetup.exe",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.4.1",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.0/SentinelAgentSetup.exe",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.0",
 };
 
 const ANDROID_RELEASE = {
-  version: "1.4.1",
-  compatibility: "Android 8.0+ (Personal Phone NEX Launcher, MediaProjection Monitor & Lock)",
+  version: "1.5.0",
+  compatibility: "Android 8.0+ (Default HOME Launcher Onboarding, MediaProjection Monitor & Flow Attribution)",
   fileName: "SentinelAgent.apk",
-  fileSize: "4.5 MB (4,755,834 bytes)",
-  sha256: "343be6c3794dcc9e2dd33028b176a7b278bc9e97b60672e72c2920f21956cc75",
+  fileSize: "4.5 MB (4,759,306 bytes)",
+  sha256: "29e51abf68752c53c7ee244177d3007236e01fd7b0f4e3316b4e29ac1add4162",
   downloadUrl:
     import.meta.env.VITE_ANDROID_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.4.1/SentinelAgent.apk",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.4.1",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.0/SentinelAgent.apk",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.0",
 };
 
 const ConnectEndpointPage = () => {
