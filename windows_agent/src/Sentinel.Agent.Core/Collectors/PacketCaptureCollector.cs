@@ -26,10 +26,13 @@ public sealed class PacketCaptureCollector : IDisposable
     private CancellationTokenSource? _cts;
     private Task? _captureTask;
     private long _packetCounter;
+    private long _droppedByRingLimit;
 
     public string CaptureMode { get; private set; } = "initializing";
     public string InterfaceName { get; private set; } = string.Empty;
     public string LocalIpAddress { get; private set; } = string.Empty;
+    public long TotalCapturedCount => Interlocked.Read(ref _packetCounter);
+    public long DroppedCount => Interlocked.Read(ref _droppedByRingLimit);
 
     public PacketCaptureCollector(
         BrowserAttributionCollector browserAttribution,
@@ -78,7 +81,6 @@ public sealed class PacketCaptureCollector : IDisposable
         {
             raw = new Socket(AddressFamily.InterNetwork, SocketType.Raw, ProtocolType.IP);
             raw.Bind(new IPEndPoint(localIp, 0));
-            raw.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.HeaderIncluded, true);
             raw.IOControl(SioRcvAll, BitConverter.GetBytes(1), BitConverter.GetBytes(0));
             raw.ReceiveBufferSize = 1024 * 1024;
             CaptureMode = "raw_socket_active";
@@ -111,7 +113,10 @@ public sealed class PacketCaptureCollector : IDisposable
                 {
                     EnrichWithAttribution(decoded);
                     _ring.Enqueue(decoded);
-                    while (_ring.Count > 160 && _ring.TryDequeue(out _)) { }
+                    while (_ring.Count > 160 && _ring.TryDequeue(out _))
+                    {
+                        Interlocked.Increment(ref _droppedByRingLimit);
+                    }
                 }
             }
         }
@@ -327,7 +332,7 @@ public sealed class PacketCaptureCollector : IDisposable
             var host = hostLine != null ? hostLine[5..].Trim() : record.DstIp;
             record.BrowserDomain = host;
             record.BrowserUrl = $"http://{host}{path}";
-            record.UrlSource = "http_plaintext";
+            record.UrlSource = "confirmed_http";
         }
     }
 

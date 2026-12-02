@@ -35,41 +35,44 @@ public sealed class BrowserAttributionCollector
         }
     }
 
+    private static readonly string[] KnownBrowserProcesses = { "chrome", "msedge", "brave", "firefox", "opera", "vivaldi" };
+
     public (string Url, string Domain, string Source) MatchNavigation(
         string? processName,
         string? knownDomain,
         DateTimeOffset packetTime)
     {
-        var events = GetRecentNavigations(180);
-        if (events.Count == 0)
+        var proc = (processName ?? string.Empty).ToLowerInvariant();
+        var domain = (knownDomain ?? string.Empty).ToLowerInvariant();
+        var isBrowserProc = !string.IsNullOrWhiteSpace(proc) &&
+            KnownBrowserProcesses.Any(b => proc.Contains(b, StringComparison.OrdinalIgnoreCase));
+
+        // Never treat unrelated or unattributed processes as browser history matches
+        if (!isBrowserProc || string.IsNullOrWhiteSpace(domain))
         {
-            return !string.IsNullOrWhiteSpace(knownDomain)
-                ? ("UNKNOWN", knownDomain, "domain_only")
+            return !string.IsNullOrWhiteSpace(domain)
+                ? ("UNKNOWN", domain, "domain_only")
                 : ("UNKNOWN", string.Empty, "unavailable");
         }
 
-        var proc = (processName ?? string.Empty).ToLowerInvariant();
-        var domain = (knownDomain ?? string.Empty).ToLowerInvariant();
-
-        // 1. Exact domain + browser process match within 90s
-        if (!string.IsNullOrWhiteSpace(domain))
+        var events = GetRecentNavigations(180);
+        if (events.Count == 0)
         {
-            var match = events.FirstOrDefault(e =>
-                (string.IsNullOrEmpty(proc) || proc.Contains(e.ProcessName, StringComparison.OrdinalIgnoreCase) || e.ProcessName.Contains(proc, StringComparison.OrdinalIgnoreCase)) &&
-                (e.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase) ||
-                 domain.EndsWith("." + e.Domain, StringComparison.OrdinalIgnoreCase) ||
-                 e.Domain.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase)) &&
-                Math.Abs((packetTime - e.VisitedAtUtc).TotalSeconds) <= 90);
-
-            if (match != null)
-                return (match.Url, match.Domain, $"{match.BrowserName}_history");
+            return ("UNKNOWN", domain, "domain_only");
         }
 
-        // 2. If domain is known from DNS/SNI but no exact history URL matched, report domain-only honestly
-        if (!string.IsNullOrWhiteSpace(domain))
-            return ("UNKNOWN", domain, "domain_only");
+        // Exact browser process + domain match within +/- 30s (clearly labeled as historical_browser_url)
+        var match = events.FirstOrDefault(e =>
+            (proc.Contains(e.ProcessName, StringComparison.OrdinalIgnoreCase) || e.ProcessName.Contains(proc, StringComparison.OrdinalIgnoreCase)) &&
+            (e.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase) ||
+             domain.EndsWith("." + e.Domain, StringComparison.OrdinalIgnoreCase) ||
+             e.Domain.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase)) &&
+            Math.Abs((packetTime - e.VisitedAtUtc).TotalSeconds) <= 30);
 
-        return ("UNKNOWN", string.Empty, "unavailable");
+        if (match != null)
+            return (match.Url, match.Domain, "historical_browser_url");
+
+        return ("UNKNOWN", domain, "domain_only");
     }
 
     private List<BrowserNavigationEvent> CollectFromAllUsers(int lookbackSeconds)

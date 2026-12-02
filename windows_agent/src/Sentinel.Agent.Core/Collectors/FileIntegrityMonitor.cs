@@ -25,6 +25,7 @@ public sealed class FileIntegrityMonitor : IDisposable
     private readonly ConcurrentDictionary<string, DateTimeOffset> _dedupWindow = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<FileSystemWatcher> _watchers = new();
     private readonly object _watcherLock = new();
+    private readonly object _changesLock = new();
     private List<string> _watchedDirs = new();
 
     private static readonly HashSet<string> HighRiskExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -180,7 +181,12 @@ public sealed class FileIntegrityMonitor : IDisposable
             }
             catch (Exception ex)
             {
-                _logger?.LogDebug(ex, "Real-time FIM skipped locked file {Path}", ev.FilePath);
+                _logger?.LogWarning(ex, "Real-time FIM hash verification failed (file locked/inaccessible): {Path}", ev.FilePath);
+                var (prevHash, prevSize, _) = _store.GetFimBaseline(ev.FilePath);
+                RecordChange(ev.FilePath, "hash_failed", prevHash ?? string.Empty, "HASH_FAILED", prevSize, ev.ObservedAtUtc);
+                individualAlerts.Add(BuildSingleAlert(endpointId, "FIM-HASH-FAILED", "medium", ev.ObservedAtUtc,
+                    $"Real-time FIM could not verify SHA-256 of '{Path.GetFileName(ev.FilePath)}' ({ex.GetType().Name}: {ex.Message}).",
+                    "hash_failed", ev.FilePath, prevHash ?? string.Empty, "HASH_FAILED", prevSize, owner));
             }
         }
 
@@ -317,14 +323,17 @@ public sealed class FileIntegrityMonitor : IDisposable
 
     private void UpdateSummary(DateTimeOffset now)
     {
-        LastSummary = new FimSummary
+        lock (_changesLock)
         {
-            MonitoredDirectories = _watchedDirs,
-            TrackedFileCount = _store.GetFimTrackedCount(),
-            LastScanUtc = now,
-            DriftCount = _recentChanges.Count,
-            RecentChanges = _recentChanges.Take(50).ToList()
-        };
+            LastSummary = new FimSummary
+            {
+                MonitoredDirectories = _watchedDirs,
+                TrackedFileCount = _store.GetFimTrackedCount(),
+                LastScanUtc = now,
+                DriftCount = _recentChanges.Count,
+                RecentChanges = _recentChanges.Take(50).ToList()
+            };
+        }
     }
 
     private static SecurityAlert BuildSingleAlert(
@@ -387,17 +396,20 @@ public sealed class FileIntegrityMonitor : IDisposable
 
     private void RecordChange(string path, string changeType, string prevHash, string currHash, long size, DateTimeOffset at)
     {
-        _recentChanges.Insert(0, new FimChangeRecord
+        lock (_changesLock)
         {
-            FilePath = path,
-            ChangeType = changeType,
-            PreviousSha256 = prevHash,
-            CurrentSha256 = currHash,
-            FileSize = size,
-            DetectedAtUtc = at
-        });
-        if (_recentChanges.Count > 120)
-            _recentChanges.RemoveRange(120, _recentChanges.Count - 120);
+            _recentChanges.Insert(0, new FimChangeRecord
+            {
+                FilePath = path,
+                ChangeType = changeType,
+                PreviousSha256 = prevHash,
+                CurrentSha256 = currHash,
+                FileSize = size,
+                DetectedAtUtc = at
+            });
+            if (_recentChanges.Count > 120)
+                _recentChanges.RemoveRange(120, _recentChanges.Count - 120);
+        }
     }
 
     public static string ComputeSha256(string filePath)

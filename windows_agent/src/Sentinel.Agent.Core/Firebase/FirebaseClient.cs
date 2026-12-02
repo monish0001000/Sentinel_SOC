@@ -767,7 +767,9 @@ public sealed class FirebaseClient : IDisposable
         string captureMode,
         string interfaceName,
         List<CapturedPacketRecord> packets,
-        CancellationToken ct)
+        CancellationToken ct,
+        long totalCapturedCount = 0,
+        long droppedCount = 0)
     {
         var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/packetStream/latest";
         var packetVals = packets.TakeLast(65).Select(p => new
@@ -813,6 +815,8 @@ public sealed class FirebaseClient : IDisposable
                 endpointId = StringVal(identity.EndpointId),
                 captureMode = StringVal(captureMode),
                 interfaceName = StringVal(interfaceName),
+                totalCapturedCount = IntVal(totalCapturedCount),
+                droppedCount = IntVal(droppedCount),
                 updatedAt = TimestampVal(DateTimeOffset.UtcNow),
                 packets = new { arrayValue = new { values = packetVals } }
             }

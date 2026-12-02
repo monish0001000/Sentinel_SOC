@@ -1371,6 +1371,8 @@ export interface PacketStreamSnapshot {
   endpointId: string;
   captureMode: string;
   interfaceName: string;
+  totalCapturedCount: number;
+  droppedCount: number;
   updatedAt: Date;
   packets: CapturedPacketRecord[];
 }
@@ -1433,6 +1435,8 @@ export function subscribeEndpointPacketStream(
       endpointId: String(d.endpointId || endpointId),
       captureMode: String(d.captureMode || "unknown"),
       interfaceName: String(d.interfaceName || ""),
+      totalCapturedCount: Number(d.totalCapturedCount || packets.length),
+      droppedCount: Number(d.droppedCount || 0),
       updatedAt: d.updatedAt?.toDate ? d.updatedAt.toDate() : new Date(),
       packets,
     });

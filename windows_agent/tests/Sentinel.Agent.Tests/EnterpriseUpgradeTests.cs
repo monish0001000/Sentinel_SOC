@@ -114,6 +114,78 @@ public sealed class EnterpriseUpgradeTests : IDisposable
         Assert.Equal(100, fim.LastSummary!.DriftCount);
     }
 
+    [Fact]
+    public void BrowserAttributionCollector_NeverAttributesUnrelatedOrEmptyProcess()
+    {
+        var browser = new BrowserAttributionCollector();
+        var (u1, d1, s1) = browser.MatchNavigation(string.Empty, "www.google.com", DateTimeOffset.UtcNow);
+        Assert.Equal("UNKNOWN", u1);
+        Assert.Equal("www.google.com", d1);
+        Assert.Equal("domain_only", s1);
+
+        var (u2, d2, s2) = browser.MatchNavigation("svchost.exe", "www.youtube.com", DateTimeOffset.UtcNow);
+        Assert.Equal("UNKNOWN", u2);
+        Assert.Equal("www.youtube.com", d2);
+        Assert.Equal("domain_only", s2);
+
+        var (u3, d3, s3) = browser.MatchNavigation("curl.exe", string.Empty, DateTimeOffset.UtcNow);
+        Assert.Equal("UNKNOWN", u3);
+        Assert.Equal(string.Empty, d3);
+        Assert.Equal("unavailable", s3);
+    }
+
+    [Fact]
+    public void FileIntegrityMonitor_MultiDirectoryOperationsAndQueueRecoveryPersistAcrossRestart()
+    {
+        var dirA = Path.Combine(_tempDir, "dirA");
+        var dirB = Path.Combine(_tempDir, "dirB");
+        Directory.CreateDirectory(dirA);
+        Directory.CreateDirectory(dirB);
+
+        var fMod = Path.Combine(dirA, "config.ini");
+        var fDel = Path.Combine(dirA, "old.txt");
+        var fRenOld = Path.Combine(dirB, "before.txt");
+        var fRenNew = Path.Combine(dirB, "after.txt");
+        var fNew = Path.Combine(dirB, "payload.ps1");
+
+        File.WriteAllText(fMod, "v1");
+        File.WriteAllText(fDel, "bye");
+        File.WriteAllText(fRenOld, "rename_me");
+
+        var dbPath = Path.Combine(_tempDir, "restart_q.db");
+        using (var store1 = new DurableQueueStore(dbPath))
+        using (var fim1 = new FileIntegrityMonitor(store1))
+        {
+            Assert.Empty(fim1.ScanConfiguredDirectories("ep_multi", new[] { dirA, dirB }));
+
+            fim1.StartRealtimeWatchers(new[] { dirA, dirB });
+            Thread.Sleep(250);
+
+            File.WriteAllText(fMod, "v2_modified");
+            File.Delete(fDel);
+            File.Move(fRenOld, fRenNew);
+            File.WriteAllText(fNew, "Write-Host 'test'");
+
+            var deadline = DateTime.UtcNow.AddSeconds(4);
+            while (fim1.BufferedEventCount < 4 && DateTime.UtcNow < deadline)
+                Thread.Sleep(50);
+
+            var alerts = fim1.DrainBufferedEvents("ep_multi");
+            Assert.True(alerts.Count >= 3, $"Expected >= 3 FIM alerts, got {alerts.Count}");
+            foreach (var al in alerts)
+            {
+                store1.Enqueue(Sentinel.Agent.Core.Models.QueueItemType.Alert, al.IdempotencyKey, "{}");
+            }
+            Assert.True(store1.GetPendingCount() >= 3);
+        }
+
+        // Simulate service restart: reopen SQLite queue and confirm queued FIM alerts survived
+        using (var store2 = new DurableQueueStore(dbPath))
+        {
+            Assert.True(store2.GetPendingCount() >= 3);
+        }
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();

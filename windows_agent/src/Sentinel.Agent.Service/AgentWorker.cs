@@ -246,7 +246,9 @@ public sealed class AgentWorker : BackgroundService
                                 packetCapture.CaptureMode,
                                 packetCapture.InterfaceName,
                                 pkts,
-                                stoppingToken);
+                                stoppingToken,
+                                packetCapture.TotalCapturedCount,
+                                packetCapture.DroppedCount);
                         }
                         catch (Exception pktEx)
                         {
@@ -279,6 +281,10 @@ public sealed class AgentWorker : BackgroundService
                     catch (Exception netEx) when (netEx is HttpRequestException or TaskCanceledException or OperationCanceledException)
                     {
                         if (stoppingToken.IsCancellationRequested) break;
+                        if (firewallManager.IsHostIsolated)
+                        {
+                            try { await firewallManager.RefreshIsolationSocIpsIfNeededAsync(stoppingToken); } catch { /* ignore */ }
+                        }
                         var delay = backoff.RecordFailureAndGetDelay();
                         nextSyncAllowedAt = DateTimeOffset.UtcNow.Add(delay);
                         _logger.LogWarning("Offline or Firebase unreachable ({Message}). PendingQueue={Count}. Next retry in {DelaySeconds:F0}s",

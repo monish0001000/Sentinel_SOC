@@ -247,6 +247,16 @@ public sealed class WindowsNexEnforcer
         if (payload == null || !string.Equals(payload.Mode, "protected", StringComparison.OrdinalIgnoreCase))
             return alerts;
 
+        // Ensure Protected Workspace remains active across user sign-in, reboot, or unexpected exit
+        if (!Mutex.TryOpenExisting(@"Global\SentinelNexWorkspaceForm", out var existingKioskMutex))
+        {
+            EnsureWorkspaceRunning();
+        }
+        else
+        {
+            existingKioskMutex.Dispose();
+        }
+
         var nowLocal = DateTimeOffset.Now;
         var blockedExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -583,8 +593,11 @@ public sealed class WindowsNexEnforcer
     {
         try
         {
-            if (Process.GetProcessesByName("Sentinel.Nex.Workspace").Length > 0)
+            if (Mutex.TryOpenExisting(@"Global\SentinelNexWorkspaceForm", out var existingMutex))
+            {
+                existingMutex.Dispose();
                 return (true, "Sentinel.Nex.Workspace already active in user desktop.");
+            }
 
             var workspaceExe = Path.Combine(_installDir, "Sentinel.Nex.Workspace.exe");
             if (!File.Exists(workspaceExe))

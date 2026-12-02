@@ -32,6 +32,7 @@ export interface VulnerabilityFinding {
 interface CveAdvisoryRule {
   cveId: string;
   matchPattern: RegExp;
+  minAffectedVersion: string;
   fixedVersion: string;
   cvssScore: number;
   severity: "low" | "medium" | "high" | "critical";
@@ -44,6 +45,7 @@ const CVE_ADVISORIES: CveAdvisoryRule[] = [
   {
     cveId: "CVE-2024-7971",
     matchPattern: /google chrome/i,
+    minAffectedVersion: "70.0.0",
     fixedVersion: "128.0.6613.84",
     cvssScore: 8.8,
     severity: "high",
@@ -54,6 +56,7 @@ const CVE_ADVISORIES: CveAdvisoryRule[] = [
   {
     cveId: "CVE-2024-43461",
     matchPattern: /microsoft edge/i,
+    minAffectedVersion: "80.0.0",
     fixedVersion: "128.0.2739.79",
     cvssScore: 8.8,
     severity: "high",
@@ -64,6 +67,7 @@ const CVE_ADVISORIES: CveAdvisoryRule[] = [
   {
     cveId: "CVE-2024-9680",
     matchPattern: /mozilla firefox/i,
+    minAffectedVersion: "60.0.0",
     fixedVersion: "131.0.2",
     cvssScore: 9.8,
     severity: "critical",
@@ -74,6 +78,7 @@ const CVE_ADVISORIES: CveAdvisoryRule[] = [
   {
     cveId: "CVE-2024-11477",
     matchPattern: /7-zip/i,
+    minAffectedVersion: "9.0.0",
     fixedVersion: "24.07",
     cvssScore: 7.8,
     severity: "high",
@@ -84,6 +89,7 @@ const CVE_ADVISORIES: CveAdvisoryRule[] = [
   {
     cveId: "CVE-2023-38831",
     matchPattern: /winrar/i,
+    minAffectedVersion: "4.0.0",
     fixedVersion: "6.23",
     cvssScore: 7.8,
     severity: "high",
@@ -94,6 +100,7 @@ const CVE_ADVISORIES: CveAdvisoryRule[] = [
   {
     cveId: "CVE-2024-31497",
     matchPattern: /putty/i,
+    minAffectedVersion: "0.50",
     fixedVersion: "0.81",
     cvssScore: 7.5,
     severity: "high",
@@ -104,6 +111,7 @@ const CVE_ADVISORIES: CveAdvisoryRule[] = [
   {
     cveId: "CVE-2024-32002",
     matchPattern: /^git(\s|$)/i,
+    minAffectedVersion: "2.0.0",
     fixedVersion: "2.45.1",
     cvssScore: 9.0,
     severity: "critical",
@@ -114,6 +122,7 @@ const CVE_ADVISORIES: CveAdvisoryRule[] = [
   {
     cveId: "CVE-2024-45230",
     matchPattern: /node\.js/i,
+    minAffectedVersion: "12.0.0",
     fixedVersion: "20.17.0",
     cvssScore: 7.5,
     severity: "high",
@@ -124,8 +133,8 @@ const CVE_ADVISORIES: CveAdvisoryRule[] = [
 ];
 
 export function compareVersionsNumeric(a: string, b: string): number {
-  const pa = a.replace(/[^0-9.]/g, "").split(".").map((n) => parseInt(n, 10) || 0);
-  const pb = b.replace(/[^0-9.]/g, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const pa = a.replace(/[^0-9.]/g, "").split(".").filter(Boolean).map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/[^0-9.]/g, "").split(".").filter(Boolean).map((n) => parseInt(n, 10) || 0);
   const len = Math.max(pa.length, pb.length);
   for (let i = 0; i < len; i++) {
     const va = pa[i] || 0;
@@ -138,9 +147,13 @@ export function compareVersionsNumeric(a: string, b: string): number {
 export function correlateSoftwareVulnerabilities(apps: NexInstalledAppRecord[]): VulnerabilityFinding[] {
   const findings: VulnerabilityFinding[] = [];
   for (const app of apps) {
-    if (!app.version || app.version === "0.0.0" || app.version === "unknown") continue;
+    if (!app.version || !/^\d+(\.\d+)+/.test(app.version.trim())) continue;
     for (const rule of CVE_ADVISORIES) {
-      if (rule.matchPattern.test(app.name) && compareVersionsNumeric(app.version, rule.fixedVersion) < 0) {
+      if (
+        rule.matchPattern.test(app.name) &&
+        compareVersionsNumeric(app.version, rule.minAffectedVersion) >= 0 &&
+        compareVersionsNumeric(app.version, rule.fixedVersion) < 0
+      ) {
         findings.push({
           cveId: rule.cveId,
           packageName: app.name,

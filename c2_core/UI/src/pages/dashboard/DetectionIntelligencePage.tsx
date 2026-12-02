@@ -889,6 +889,9 @@ const DetectionIntelligencePage = () => {
                 disabled={Boolean(busyAction) || !selectedEndpoint}
                 onClick={async () => {
                   if (!user?.uid || !selectedEndpoint) return;
+                  if (!window.confirm(`Authorize SOAR Host Isolation on '${selectedEndpoint.hostname}'? Ordinary internet and LAN access will be blocked while preserving Sentinel SOC control.`)) {
+                    return;
+                  }
                   setBusyAction("soar_isolate");
                   try {
                     await createSafeFirewallPolicy({

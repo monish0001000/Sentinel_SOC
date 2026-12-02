@@ -22,6 +22,7 @@ public sealed class WorkspaceForm : Form
     private readonly Button _recoveryButton;
     private readonly System.Windows.Forms.Timer _refreshTimer;
     private readonly KioskKeyboardGuard _keyboardGuard = new();
+    private readonly Mutex _kioskMutex;
 
     private NexWorkspaceStateFile _state = new() { Mode = "protected" };
     private string _lastStateStamp = string.Empty;
@@ -42,6 +43,7 @@ public sealed class WorkspaceForm : Form
         ForeColor = Color.FromArgb(241, 245, 249);
         StartPosition = FormStartPosition.CenterScreen;
         DoubleBuffered = true;
+        _kioskMutex = new Mutex(true, @"Global\SentinelNexWorkspaceForm");
         _keyboardGuard.Enable();
 
         // Top Controlled Environment Header
@@ -566,6 +568,8 @@ public sealed class WorkspaceForm : Form
             return;
         }
         _keyboardGuard.Dispose();
+        try { _kioskMutex.ReleaseMutex(); } catch { /* ignore */ }
+        _kioskMutex.Dispose();
         base.OnFormClosing(e);
     }
 }

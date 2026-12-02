@@ -440,6 +440,10 @@ const TrafficPage = () => {
               Mode: <span className="text-foreground font-semibold">{streamSnap?.captureMode || "awaiting_stream"}</span>
               {streamSnap?.interfaceName ? ` · NIC: ${streamSnap.interfaceName}` : ""}
               {` · Buffered: ${effectivePackets.length} pkts`}
+              {streamSnap?.totalCapturedCount ? ` · Total: ${streamSnap.totalCapturedCount}` : ""}
+              {(streamSnap?.droppedCount ?? 0) > 0 ? (
+                <span className="text-amber-500"> · Dropped (ring): {streamSnap?.droppedCount}</span>
+              ) : null}
             </p>
           </div>
 
@@ -661,6 +665,15 @@ const TrafficPage = () => {
                         <td className="p-2 text-right">{pkt.lengthBytes || "-"}</td>
                         <td className="p-2 max-w-[140px] truncate">{pkt.processName || "-"}</td>
                         <td className="p-2 max-w-[260px] truncate text-foreground/90" title={infoText}>
+                          {pkt.urlSource === "confirmed_http" && (
+                            <span className="mr-1.5 px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[9px] font-bold">HTTP</span>
+                          )}
+                          {(pkt.urlSource === "historical_browser_url" || pkt.urlSource.endsWith("_history")) && (
+                            <span className="mr-1.5 px-1 py-0.5 rounded bg-amber-500/15 text-amber-400 text-[9px] font-bold" title="Correlated Browser History (not decrypted from HTTPS)">HIST</span>
+                          )}
+                          {pkt.urlSource === "domain_only" && (
+                            <span className="mr-1.5 px-1 py-0.5 rounded bg-sky-500/15 text-sky-400 text-[9px] font-bold">DOM</span>
+                          )}
                           {infoText}
                         </td>
                       </tr>
