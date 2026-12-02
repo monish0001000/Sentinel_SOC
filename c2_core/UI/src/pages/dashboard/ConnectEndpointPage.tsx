@@ -27,27 +27,27 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
 const WINDOWS_RELEASE = {
-  version: "1.5.0",
-  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, Wireshark Capture + Hardened Kiosk + FIM)",
+  version: "1.5.1",
+  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, Audited Isolation + Wireshark Capture + Kiosk + FIM)",
   fileName: "SentinelAgentSetup.exe",
-  fileSize: "193.3 MB (202,656,731 bytes)",
-  sha256: "747f5a2822d76235f4151da831de68ea400b47ce1bea4d0ef628c4279a3cd7f3",
+  fileSize: "193.3 MB (202,663,434 bytes)",
+  sha256: "737049cf97a94641c2d0060fdbb3247eb358bf2a4922a3ac76a73beca681872e",
   downloadUrl:
     import.meta.env.VITE_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.0/SentinelAgentSetup.exe",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.0",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.1/SentinelAgentSetup.exe",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.1",
 };
 
 const ANDROID_RELEASE = {
-  version: "1.5.0",
+  version: "1.5.1",
   compatibility: "Android 8.0+ (Default HOME Launcher Onboarding, MediaProjection Monitor & Flow Attribution)",
   fileName: "SentinelAgent.apk",
   fileSize: "4.5 MB (4,759,306 bytes)",
-  sha256: "29e51abf68752c53c7ee244177d3007236e01fd7b0f4e3316b4e29ac1add4162",
+  sha256: "23b3f9b521ac4ed1dd56b190f4d546102a269b9f9cb9b910fdf6069b1574d6a2",
   downloadUrl:
     import.meta.env.VITE_ANDROID_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.0/SentinelAgent.apk",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.0",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.1/SentinelAgent.apk",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.1",
 };
 
 const ConnectEndpointPage = () => {
