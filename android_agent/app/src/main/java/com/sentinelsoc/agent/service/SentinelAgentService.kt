@@ -440,6 +440,9 @@ class SentinelAgentService : Service() {
                         val pending = queueDb.getPendingCount()
                         val syncState = if (pending == 0) "synced" else "syncing"
                         firebase.uploadHeartbeat(currentId, idToken, snap, pending, syncState, screenMonitor.state)
+                        runCatching {
+                            firebase.uploadPacketStreamFromConnections(currentId, idToken, snap.activeConnections, snap.capturedAtIso)
+                        }
 
                         if (lastAppInventoryAtMs == 0L || nowMs - lastAppInventoryAtMs >= 120_000L) {
                             lastAppInventoryAtMs = nowMs

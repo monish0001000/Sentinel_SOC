@@ -578,6 +578,63 @@ class FirebaseRestClient(private val config: AgentConfig) {
         sendJsonRequest("PATCH", url, idToken, JSONObject().put("fields", fields))
     }
 
+    fun uploadPacketStreamFromConnections(
+        identity: AgentIdentity,
+        idToken: String,
+        connections: List<com.sentinelsoc.agent.model.NetworkConnectionSummary>,
+        capturedAtIso: String
+    ) {
+        val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}/packetStream/latest"
+        val arr = JSONArray()
+        connections.take(50).forEachIndexed { idx, c ->
+            arr.put(
+                JSONObject().put(
+                    "mapValue",
+                    JSONObject().put(
+                        "fields",
+                        JSONObject()
+                            .put("packetNo", intVal((idx + 1).toLong()))
+                            .put("capturedAt", tsVal(capturedAtIso))
+                            .put("srcIp", strVal(c.localAddress))
+                            .put("dstIp", strVal(c.remoteAddress))
+                            .put("srcPort", intVal(c.localPort.toLong()))
+                            .put("dstPort", intVal(c.remotePort.toLong()))
+                            .put("protocol", strVal(c.protocol))
+                            .put("transportLayer", strVal(c.protocol))
+                            .put("lengthBytes", intVal(0))
+                            .put("processId", intVal(c.processId.toLong()))
+                            .put("processName", strVal(c.processName))
+                            .put("interfaceName", strVal("wlan0/rmnet"))
+                            .put("tcpFlags", strVal(c.state))
+                            .put("connectionState", strVal(c.state))
+                            .put("seqNum", intVal(0))
+                            .put("ackNum", intVal(0))
+                            .put("ttl", intVal(64))
+                            .put("dnsQuery", strVal(""))
+                            .put("dnsAnswers", strVal(""))
+                            .put("tlsSni", strVal(c.remoteHost ?: ""))
+                            .put("tlsVersion", strVal(""))
+                            .put("browserUrl", strVal("UNKNOWN"))
+                            .put("browserDomain", strVal(c.remoteHost ?: ""))
+                            .put("urlSource", strVal("unavailable_non_root"))
+                            .put("payloadPreview", strVal(""))
+                            .put("rawFrameBase64", strVal(""))
+                    )
+                )
+            )
+        }
+        val payload = JSONObject().put(
+            "fields",
+            JSONObject()
+                .put("endpointId", strVal(identity.endpointId))
+                .put("captureMode", strVal("socket_flow_attribution_non_root"))
+                .put("interfaceName", strVal("android_proc_net"))
+                .put("updatedAt", tsVal(Instant.now().toString()))
+                .put("packets", JSONObject().put("arrayValue", JSONObject().put("values", arr)))
+        )
+        sendJsonRequest("PATCH", url, idToken, payload)
+    }
+
     private fun sendIdempotentCreate(url: String, idToken: String, payload: JSONObject) {
         val conn = openConn("POST", url, idToken)
         conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }

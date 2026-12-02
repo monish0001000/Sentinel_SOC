@@ -214,7 +214,10 @@ public sealed class FirebaseClient : IDisposable
                         remoteHost = StringVal(c.RemoteHost ?? string.Empty),
                         state = StringVal(c.State),
                         processId = IntVal(c.ProcessId ?? 0),
-                        processName = StringVal(c.ProcessName ?? string.Empty)
+                        processName = StringVal(c.ProcessName ?? string.Empty),
+                        browserUrl = StringVal(c.BrowserUrl),
+                        browserDomain = StringVal(c.BrowserDomain),
+                        urlSource = StringVal(c.UrlSource)
                     }
                 }
             })
@@ -755,6 +758,65 @@ public sealed class FirebaseClient : IDisposable
             fields["errorMessage"] = StringVal(record.ErrorMessage.Length > 400 ? record.ErrorMessage[..400] : record.ErrorMessage);
 
         var payload = new { fields };
+        await SendFirestoreRequestAsync(HttpMethod.Patch, url, idToken, payload, ct);
+    }
+
+    public async Task UploadPacketStreamAsync(
+        AgentIdentity identity,
+        string idToken,
+        string captureMode,
+        string interfaceName,
+        List<CapturedPacketRecord> packets,
+        CancellationToken ct)
+    {
+        var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/packetStream/latest";
+        var packetVals = packets.TakeLast(65).Select(p => new
+        {
+            mapValue = new
+            {
+                fields = new
+                {
+                    packetNo = IntVal(p.PacketNo),
+                    capturedAt = TimestampVal(p.CapturedAtUtc),
+                    srcIp = StringVal(p.SrcIp),
+                    dstIp = StringVal(p.DstIp),
+                    srcPort = IntVal(p.SrcPort),
+                    dstPort = IntVal(p.DstPort),
+                    protocol = StringVal(p.Protocol),
+                    transportLayer = StringVal(p.TransportLayer),
+                    lengthBytes = IntVal(p.LengthBytes),
+                    processId = IntVal(p.ProcessId ?? 0),
+                    processName = StringVal(p.ProcessName),
+                    interfaceName = StringVal(p.InterfaceName),
+                    tcpFlags = StringVal(p.TcpFlags),
+                    connectionState = StringVal(p.ConnectionState),
+                    seqNum = IntVal(p.SeqNum ?? 0),
+                    ackNum = IntVal(p.AckNum ?? 0),
+                    ttl = IntVal(p.Ttl),
+                    dnsQuery = StringVal(p.DnsQuery),
+                    dnsAnswers = StringVal(p.DnsAnswers),
+                    tlsSni = StringVal(p.TlsSni),
+                    tlsVersion = StringVal(p.TlsVersion),
+                    browserUrl = StringVal(p.BrowserUrl),
+                    browserDomain = StringVal(p.BrowserDomain),
+                    urlSource = StringVal(p.UrlSource),
+                    payloadPreview = StringVal(p.PayloadPreview),
+                    rawFrameBase64 = StringVal(p.RawFrameBase64)
+                }
+            }
+        }).ToArray();
+
+        var payload = new
+        {
+            fields = new
+            {
+                endpointId = StringVal(identity.EndpointId),
+                captureMode = StringVal(captureMode),
+                interfaceName = StringVal(interfaceName),
+                updatedAt = TimestampVal(DateTimeOffset.UtcNow),
+                packets = new { arrayValue = new { values = packetVals } }
+            }
+        };
         await SendFirestoreRequestAsync(HttpMethod.Patch, url, idToken, payload, ct);
     }
 

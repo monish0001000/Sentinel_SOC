@@ -21,6 +21,7 @@ public sealed class WorkspaceForm : Form
     private readonly Button _updateBadge;
     private readonly Button _recoveryButton;
     private readonly System.Windows.Forms.Timer _refreshTimer;
+    private readonly KioskKeyboardGuard _keyboardGuard = new();
 
     private NexWorkspaceStateFile _state = new() { Mode = "protected" };
     private string _lastStateStamp = string.Empty;
@@ -41,6 +42,7 @@ public sealed class WorkspaceForm : Form
         ForeColor = Color.FromArgb(241, 245, 249);
         StartPosition = FormStartPosition.CenterScreen;
         DoubleBuffered = true;
+        _keyboardGuard.Enable();
 
         // Top Controlled Environment Header
         var header = new Panel
@@ -552,6 +554,18 @@ public sealed class WorkspaceForm : Form
             policyId = _state.PolicyId
         }));
         _allowClose = true;
+        _keyboardGuard.Disable();
         Close();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (!_allowClose && _state.Mode == "protected")
+        {
+            e.Cancel = true;
+            return;
+        }
+        _keyboardGuard.Dispose();
+        base.OnFormClosing(e);
     }
 }

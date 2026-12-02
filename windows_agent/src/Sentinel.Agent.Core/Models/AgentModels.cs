@@ -165,6 +165,9 @@ public sealed class NetworkConnectionSummary
     public int? ProcessId { get; set; }
     public string? ProcessName { get; set; }
     public string? RemoteHost { get; set; }
+    public string BrowserUrl { get; set; } = "UNKNOWN";
+    public string BrowserDomain { get; set; } = string.Empty;
+    public string UrlSource { get; set; } = "unavailable";
 }
 
 public sealed class SecurityAlert
@@ -279,4 +282,64 @@ public static class AgentSyncStates
     public const string QueuedOffline = "queued_offline";
     public const string Syncing = "syncing";
     public const string Error = "error";
+}
+
+public sealed class CapturedPacketRecord
+{
+    public long PacketNo { get; set; }
+    public DateTimeOffset CapturedAtUtc { get; set; }
+    public string SrcIp { get; set; } = string.Empty;
+    public string DstIp { get; set; } = string.Empty;
+    public int SrcPort { get; set; }
+    public int DstPort { get; set; }
+    public string Protocol { get; set; } = "TCP";
+    public string TransportLayer { get; set; } = "TCP";
+    public int LengthBytes { get; set; }
+    public int? ProcessId { get; set; }
+    public string ProcessName { get; set; } = string.Empty;
+    public string InterfaceName { get; set; } = string.Empty;
+    public string TcpFlags { get; set; } = string.Empty;
+    public string ConnectionState { get; set; } = string.Empty;
+    public uint? SeqNum { get; set; }
+    public uint? AckNum { get; set; }
+    public int Ttl { get; set; }
+    public string DnsQuery { get; set; } = string.Empty;
+    public string DnsAnswers { get; set; } = string.Empty;
+    public string TlsSni { get; set; } = string.Empty;
+    public string TlsVersion { get; set; } = string.Empty;
+    public string BrowserUrl { get; set; } = "UNKNOWN";
+    public string BrowserDomain { get; set; } = string.Empty;
+    public string UrlSource { get; set; } = "unavailable";
+    public string PayloadPreview { get; set; } = string.Empty;
+    public string RawFrameBase64 { get; set; } = string.Empty;
+}
+
+public sealed class BrowserNavigationEvent
+{
+    public string BrowserName { get; set; } = string.Empty;
+    public string ProcessName { get; set; } = string.Empty;
+    public string Url { get; set; } = string.Empty;
+    public string Domain { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public DateTimeOffset VisitedAtUtc { get; set; }
+}
+
+public sealed class IsolationVerificationResult
+{
+    public bool Isolated { get; set; }
+    public bool SocReachable { get; set; }
+    public bool ExternalBlocked { get; set; }
+    public string SocTestTarget { get; set; } = "firestore.googleapis.com:443";
+    public string ExternalTestTarget { get; set; } = "1.1.1.1:443";
+    public DateTimeOffset VerifiedAtUtc { get; set; }
+    public string Detail { get; set; } = string.Empty;
+}
+
+public sealed class EndpointRiskAssessment
+{
+    public int Score { get; set; }
+    public string Category { get; set; } = "low"; // low | medium | high | critical
+    public List<string> Reasons { get; set; } = new();
+    public List<string> Recommendations { get; set; } = new();
+    public DateTimeOffset CalculatedAtUtc { get; set; }
 }

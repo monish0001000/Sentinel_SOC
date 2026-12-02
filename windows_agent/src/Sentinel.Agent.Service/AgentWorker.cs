@@ -58,7 +58,7 @@ public sealed class AgentWorker : BackgroundService
         using var screenMonitor = new WindowsScreenMonitorManager();
         _screenMonitor = screenMonitor;
         var telemetryCollector = new SystemTelemetryCollector();
-        var fimMonitor = new FileIntegrityMonitor(queueStore);
+        using var fimMonitor = new FileIntegrityMonitor(queueStore);
         var firewallManager = new SafeFirewallManager(config);
         var installDir = AppContext.BaseDirectory.TrimEnd('\\');
         var nexEnforcer = new WindowsNexEnforcer(_dataDir, installDir);
@@ -78,6 +78,10 @@ public sealed class AgentWorker : BackgroundService
             config.SuspiciousTempDirectories.Count > 0 ? config.SuspiciousTempDirectories : null);
 
         secMonitor.StartWatchers();
+        fimMonitor.StartRealtimeWatchers(config.GetEffectiveFimDirectories());
+        var browserAttribution = new BrowserAttributionCollector();
+        using var packetCapture = new PacketCaptureCollector(browserAttribution);
+        packetCapture.Start();
 
         var lastHistorical = DateTimeOffset.MinValue;
         var lastFimScan = DateTimeOffset.MinValue;
@@ -161,6 +165,11 @@ public sealed class AgentWorker : BackgroundService
                     nexEnforcer.CurrentState.InventoryUpdatedAt = now;
                 }
 
+                foreach (var fimRtAlert in fimMonitor.DrainBufferedEvents(identity.EndpointId))
+                {
+                    queueStore.Enqueue(QueueItemType.Alert, fimRtAlert.IdempotencyKey, JsonSerializer.Serialize(fimRtAlert));
+                }
+
                 // Ingest completed post-lock unlock camera alerts from interactive desktop watcher
                 IngestUnlockWatchResults(identity.EndpointId, queueStore);
 
@@ -206,6 +215,14 @@ public sealed class AgentWorker : BackgroundService
                         }
 
                         // 2c. Upload current heartbeat & latest metrics (+ lightweight NEX state & updateStatus)
+                        packetCapture.UpdateConnectionsSnapshot(snapshot.ActiveConnections);
+                        foreach (var conn in snapshot.ActiveConnections)
+                        {
+                            var (bUrl, bDom, bSrc) = browserAttribution.MatchNavigation(conn.ProcessName, conn.RemoteHost, snapshot.CapturedAt);
+                            conn.BrowserUrl = bUrl;
+                            conn.BrowserDomain = bDom;
+                            conn.UrlSource = bSrc;
+                        }
                         snapshot.ScreenMonitorState = screenMonitor.State;
                         var pending = queueStore.GetPendingCount();
                         var syncState = pending == 0 ? AgentSyncStates.Synced : AgentSyncStates.Syncing;
@@ -219,6 +236,22 @@ public sealed class AgentWorker : BackgroundService
                             null,
                             nexEnforcer.CurrentState,
                             latestUpdateStatus);
+
+                        try
+                        {
+                            var pkts = packetCapture.GetRecentPackets(65);
+                            await firebase.UploadPacketStreamAsync(
+                                identity,
+                                idToken,
+                                packetCapture.CaptureMode,
+                                packetCapture.InterfaceName,
+                                pkts,
+                                stoppingToken);
+                        }
+                        catch (Exception pktEx)
+                        {
+                            _logger.LogDebug(pktEx, "Non-fatal packet stream upload warning.");
+                        }
 
                         // 3. Poll & evaluate Sentinel NEX Managed Environment deployments
                         await PollAndApplyNexDeploymentsAsync(

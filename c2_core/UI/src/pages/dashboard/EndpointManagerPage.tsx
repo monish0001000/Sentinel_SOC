@@ -52,6 +52,11 @@ import {
   subscribePolicyAcks,
   TelemetrySampleRecord,
 } from "@/lib/sentinelFirebaseRepo";
+import {
+  computeEndpointRiskScore,
+  correlateSoftwareVulnerabilities,
+} from "@/lib/enterpriseSecurityEngine";
+import { NexInstalledAppRecord, subscribeEndpointInventory } from "@/lib/sentinelNexRepo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -89,6 +94,7 @@ const EndpointManagerPage = () => {
   const [alerts, setAlerts] = useState<EndpointAlertRecord[]>([]);
   const [acks, setAcks] = useState<FirewallPolicyAck[]>([]);
   const [samples, setSamples] = useState<TelemetrySampleRecord[]>([]);
+  const [installedApps, setInstalledApps] = useState<NexInstalledAppRecord[]>([]);
 
   // Centralized Telegram integration (configured once in Settings -> Integrations -> Telegram)
   const [savedTg, setSavedTg] = useState<OwnerTelegramSettingsRecord | null>(null);
@@ -101,6 +107,16 @@ const EndpointManagerPage = () => {
   const [confirmRemove, setConfirmRemove] = useState(false);
 
   const ownerUid = user?.uid;
+
+  const detectedVulns = useMemo(
+    () => correlateSoftwareVulnerabilities(installedApps),
+    [installedApps]
+  );
+
+  const riskAssessment = useMemo(
+    () => (endpoint ? computeEndpointRiskScore(endpoint, alerts, detectedVulns) : null),
+    [endpoint, alerts, detectedVulns]
+  );
 
   useEffect(() => {
     if (endpointId) {
@@ -123,10 +139,12 @@ const EndpointManagerPage = () => {
     const unsubAlerts = subscribeEndpointAlerts(ownerUid, endpointId, setAlerts);
     const unsubAcks = subscribePolicyAcks(ownerUid, endpointId, setAcks);
     const unsubSamples = subscribeEndpointTelemetry(ownerUid, endpointId, setSamples);
+    const unsubInv = subscribeEndpointInventory(ownerUid, endpointId, (inv) => setInstalledApps(inv?.apps || []));
     return () => {
       unsubAlerts();
       unsubAcks();
       unsubSamples();
+      unsubInv();
     };
   }, [ownerUid, endpointId]);
 
@@ -525,6 +543,55 @@ const EndpointManagerPage = () => {
                 Cancel
               </Button>
             </div>
+          </div>
+        )}
+
+        {/* Enterprise Endpoint Risk Score (0-100) */}
+        {riskAssessment && (
+          <div className="p-4 rounded-xl border border-border/60 bg-background/50 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div
+                  className={cn(
+                    "w-12 h-12 rounded-xl flex flex-col items-center justify-center font-mono font-bold border",
+                    riskAssessment.category === "critical"
+                      ? "bg-destructive/15 text-destructive border-destructive/40"
+                      : riskAssessment.category === "high"
+                        ? "bg-orange-500/15 text-orange-400 border-orange-500/40"
+                        : riskAssessment.category === "medium"
+                          ? "bg-warning/15 text-warning border-warning/40"
+                          : "bg-success/15 text-success border-success/40"
+                  )}
+                >
+                  <span className="text-lg leading-none">{riskAssessment.score}</span>
+                  <span className="text-[9px] uppercase">/100</span>
+                </div>
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider flex items-center gap-2">
+                    Enterprise Risk Posture:{" "}
+                    <span className="text-primary">{riskAssessment.category.toUpperCase()}</span>
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {riskAssessment.reasons.length === 0
+                      ? "No active risk factors detected from alerts, CVEs, firewall, processes, or FIM."
+                      : `${riskAssessment.reasons.length} active signal(s) · ${detectedVulns.length} software CVE(s) correlated`}
+                  </div>
+                </div>
+              </div>
+              <Button asChild size="sm" variant="outline" className="h-7 text-xs">
+                <Link to="/dashboard/intelligence">Open Security Intelligence →</Link>
+              </Button>
+            </div>
+            {riskAssessment.reasons.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
+                {riskAssessment.reasons.map((r) => (
+                  <div key={r.id} className="p-2 rounded-lg border border-border/40 bg-card/50 flex items-center justify-between gap-2">
+                    <span className="truncate">{r.label}</span>
+                    <span className="font-mono font-bold text-warning shrink-0">+{r.points}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 

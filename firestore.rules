@@ -206,6 +206,20 @@ service cloud.firestore {
           allow delete: if isOwner(uid);
         }
 
+        // Real-time bounded packet stream ring (owner-only read, enrolled agent write)
+        match /packetStream/{docId} {
+          allow read: if isOwner(uid);
+          allow create, update: if isEnrolledAgent(uid, endpointId)
+            && request.resource.data.endpointId == endpointId
+            && request.resource.data.updatedAt is timestamp;
+          allow delete: if isOwner(uid);
+        }
+
+        // Local PCAPNG capture session metadata only (raw PCAPNG bytes stay in browser IndexedDB / local disk)
+        match /captureSessions/{sessionId} {
+          allow read, write: if isOwner(uid);
+        }
+
         // Sentinel NEX managed-environment deployments (written ONLY by owner; read-only by agent)
         match /nexDeployments/{deploymentId} {
           allow read: if isOwner(uid) || isEnrolledAgent(uid, endpointId);

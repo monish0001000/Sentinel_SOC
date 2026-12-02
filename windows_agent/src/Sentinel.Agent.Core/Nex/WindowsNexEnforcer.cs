@@ -370,6 +370,7 @@ public sealed class WindowsNexEnforcer
             DeleteSubkeySafe(users, $@"{snap.UserSid}\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\DisallowRun");
             RestoreDword(users, $@"{snap.UserSid}\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoControlPanel", snap.PrevNoControlPanel);
             RestoreDword(users, $@"{snap.UserSid}\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoRun", snap.PrevNoRun);
+            RestoreDword(users, $@"{snap.UserSid}\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoWinKeys", null);
             RestoreDword(users, $@"{snap.UserSid}\Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableTaskMgr", snap.PrevDisableTaskMgr);
             RestoreDword(users, $@"{snap.UserSid}\Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableRegistryTools", snap.PrevDisableRegistryTools);
         }
@@ -416,6 +417,7 @@ public sealed class WindowsNexEnforcer
 
             SetPolicyDword(users, expPath, "NoControlPanel", r.DisableControlPanel ? 1 : null);
             SetPolicyDword(users, expPath, "NoRun", r.DisableRunDialog ? 1 : null);
+            SetPolicyDword(users, expPath, "NoWinKeys", 1);
 
             var sysPath = $@"{userSid}\Software\Microsoft\Windows\CurrentVersion\Policies\System";
             SetPolicyDword(users, sysPath, "DisableTaskMgr", r.DisableTaskManager ? 1 : null);

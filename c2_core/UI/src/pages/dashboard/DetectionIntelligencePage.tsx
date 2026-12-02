@@ -20,18 +20,26 @@ import { useAuth } from "@/context/AuthContext";
 import { useSelectedEndpoint } from "@/context/EndpointContext";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import {
+  AuditLogRecord,
+  correlateOpenAlertsToIncident,
   createSafeFirewallPolicy,
   EndpointAlertRecord,
   ProcessNodeRecord,
   promoteAlertToIncident,
   subscribeEndpointAlerts,
+  subscribeUserAuditLogs,
 } from "@/lib/sentinelFirebaseRepo";
+import {
+  correlateSoftwareVulnerabilities,
+  mapAlertToMitre,
+} from "@/lib/enterpriseSecurityEngine";
+import { NexInstalledAppRecord, subscribeEndpointInventory } from "@/lib/sentinelNexRepo";
 import { EndpointSelectorBar } from "@/components/dashboard/EndpointSelectorBar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 
-type IntelligenceTab = "processes" | "logins" | "fim";
+type IntelligenceTab = "processes" | "logins" | "fim" | "vulnerabilities" | "hunting" | "mitre" | "audit";
 
 interface TreeNode {
   proc: ProcessNodeRecord;
@@ -193,6 +201,9 @@ const DetectionIntelligencePage = () => {
 
   const [tab, setTab] = useState<IntelligenceTab>("processes");
   const [alerts, setAlerts] = useState<EndpointAlertRecord[]>([]);
+  const [installedApps, setInstalledApps] = useState<NexInstalledAppRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [huntQuery, setHuntQuery] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [flaggedOnly, setFlaggedOnly] = useState(false);
   const [expandedPids, setExpandedPids] = useState<Set<number>>(new Set());
@@ -202,10 +213,26 @@ const DetectionIntelligencePage = () => {
   useEffect(() => {
     if (!isFirebaseConfigured || !user?.uid || !selectedEndpoint) {
       setAlerts([]);
+      setInstalledApps([]);
       return;
     }
-    return subscribeEndpointAlerts(user.uid, selectedEndpoint.endpointId, setAlerts);
+    const u1 = subscribeEndpointAlerts(user.uid, selectedEndpoint.endpointId, setAlerts);
+    const u2 = subscribeEndpointInventory(user.uid, selectedEndpoint.endpointId, (inv) => setInstalledApps(inv?.apps || []));
+    return () => {
+      u1();
+      u2();
+    };
   }, [user?.uid, selectedEndpoint]);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || !user?.uid) {
+      setAuditLogs([]);
+      return;
+    }
+    return subscribeUserAuditLogs(user.uid, setAuditLogs, 80);
+  }, [user?.uid]);
+
+  const vulns = useMemo(() => correlateSoftwareVulnerabilities(installedApps), [installedApps]);
 
   const processes = useMemo(() => selectedEndpoint?.processTree || [], [selectedEndpoint]);
   const loginEvents = useMemo(() => selectedEndpoint?.loginEvents || [], [selectedEndpoint]);
@@ -423,6 +450,42 @@ const DetectionIntelligencePage = () => {
         >
           <FileCheck2 className="w-4 h-4" />
           File Integrity Monitoring ({fimSummary?.trackedFileCount ?? 0})
+        </Button>
+        <Button
+          size="sm"
+          variant={tab === "vulnerabilities" ? "default" : "outline"}
+          onClick={() => setTab("vulnerabilities")}
+          className="gap-1.5"
+        >
+          <ShieldAlert className="w-4 h-4" />
+          CVE Vulnerabilities ({vulns.length})
+        </Button>
+        <Button
+          size="sm"
+          variant={tab === "hunting" ? "default" : "outline"}
+          onClick={() => setTab("hunting")}
+          className="gap-1.5"
+        >
+          <Search className="w-4 h-4" />
+          Threat Hunting
+        </Button>
+        <Button
+          size="sm"
+          variant={tab === "mitre" ? "default" : "outline"}
+          onClick={() => setTab("mitre")}
+          className="gap-1.5"
+        >
+          <AlertTriangle className="w-4 h-4" />
+          MITRE / XDR / SOAR
+        </Button>
+        <Button
+          size="sm"
+          variant={tab === "audit" ? "default" : "outline"}
+          onClick={() => setTab("audit")}
+          className="gap-1.5"
+        >
+          <Terminal className="w-4 h-4" />
+          Audit &amp; Compliance ({auditLogs.length})
         </Button>
       </div>
 
@@ -677,6 +740,226 @@ const DetectionIntelligencePage = () => {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: VULNERABILITY MANAGEMENT (CVE / CVSS / KEV) */}
+      {tab === "vulnerabilities" && (
+        <div className="glass-card rounded-xl border p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold">Software Inventory CVE Correlation ({installedApps.length} apps scanned)</h2>
+              <p className="text-xs text-muted-foreground">
+                Matches actual installed application versions against known CVEs &amp; CISA KEV advisories.
+              </p>
+            </div>
+          </div>
+          {vulns.length === 0 ? (
+            <p className="text-xs text-muted-foreground py-8 text-center">
+              No matched CVEs found in the current software inventory ({installedApps.length} applications inspected).
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {vulns.map((v) => (
+                <div key={`${v.cveId}-${v.packageName}`} className="p-3.5 rounded-lg border border-border/60 bg-background/40 text-xs space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold font-mono text-destructive">
+                      {v.cveId} · CVSS {v.cvssScore} ({v.severity.toUpperCase()})
+                      {v.knownExploited ? " · CISA KEV" : ""}
+                    </span>
+                    <span className="font-mono text-muted-foreground">
+                      {v.packageName} ({v.installedVersion} → fix ≥ {v.fixedVersion})
+                    </span>
+                  </div>
+                  <p>{v.summary}</p>
+                  <p className="text-emerald-400 font-medium">Remediation: {v.remediation}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 5: THREAT HUNTING */}
+      {tab === "hunting" && (
+        <div className="glass-card rounded-xl border p-5 space-y-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative flex-1 min-w-[240px]">
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={huntQuery}
+                onChange={(e) => setHuntQuery(e.target.value)}
+                placeholder="Hunt processes, command lines, remote IPs, domains, file paths, or alerts..."
+                className="pl-9 text-xs font-mono"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+            <div className="space-y-2">
+              <h3 className="font-bold uppercase text-muted-foreground">Matching Processes &amp; Connections</h3>
+              <div className="max-h-72 overflow-y-auto space-y-1.5 font-mono">
+                {processes
+                  .filter((p) => {
+                    const q = huntQuery.trim().toLowerCase();
+                    if (!q) return p.riskLevel !== "clean";
+                    return `${p.name} ${p.executablePath} ${p.commandLine}`.toLowerCase().includes(q);
+                  })
+                  .slice(0, 25)
+                  .map((p) => (
+                    <div key={p.pid} className="p-2 rounded border border-border/50 bg-background/40">
+                      <div className="font-semibold">{p.name} (PID {p.pid}) [{p.riskLevel}]</div>
+                      <div className="text-[10px] text-muted-foreground truncate">{p.commandLine || p.executablePath}</div>
+                    </div>
+                  ))}
+                {(selectedEndpoint?.activeConnections || [])
+                  .filter((c) => {
+                    const q = huntQuery.trim().toLowerCase();
+                    if (!q) return false;
+                    return `${c.remoteAddress} ${c.remoteHost || ""} ${c.processName || ""} ${c.browserUrl || ""}`.toLowerCase().includes(q);
+                  })
+                  .slice(0, 20)
+                  .map((c, idx) => (
+                    <div key={idx} className="p-2 rounded border border-border/50 bg-background/40">
+                      <div className="font-semibold">{c.processName || "socket"} → {c.remoteAddress}:{c.remotePort}</div>
+                      <div className="text-[10px] text-muted-foreground">{c.browserUrl || c.remoteHost || c.state}</div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+            <div className="space-y-2">
+              <h3 className="font-bold uppercase text-muted-foreground">Matching FIM Changes &amp; Alerts</h3>
+              <div className="max-h-72 overflow-y-auto space-y-1.5 font-mono">
+                {(fimSummary?.recentChanges || [])
+                  .filter((f) => !huntQuery.trim() || f.filePath.toLowerCase().includes(huntQuery.trim().toLowerCase()))
+                  .slice(0, 20)
+                  .map((f, idx) => (
+                    <div key={idx} className="p-2 rounded border border-border/50 bg-background/40">
+                      <div className="font-semibold">[{f.changeType.toUpperCase()}] {f.filePath}</div>
+                      <div className="text-[10px] text-muted-foreground">SHA256: {f.currentSha256 || f.previousSha256 || "-"}</div>
+                    </div>
+                  ))}
+                {alerts
+                  .filter((a) => !huntQuery.trim() || `${a.ruleId} ${a.reason}`.toLowerCase().includes(huntQuery.trim().toLowerCase()))
+                  .slice(0, 15)
+                  .map((a) => (
+                    <div key={a.id} className="p-2 rounded border border-border/50 bg-background/40">
+                      <div className="font-semibold">[{a.severity.toUpperCase()}] {a.ruleId}</div>
+                      <div className="text-[10px] text-muted-foreground">{a.reason}</div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 6: MITRE ATT&CK + XDR CORRELATION + SOAR */}
+      {tab === "mitre" && (
+        <div className="glass-card rounded-xl border p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold">XDR Multi-Signal Correlation &amp; MITRE ATT&amp;CK Mapping</h2>
+              <p className="text-xs text-muted-foreground">
+                Maps real detections to MITRE ATT&amp;CK tactics/techniques and provides controlled SOAR response actions.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={Boolean(busyAction) || !selectedEndpoint || alerts.filter((a) => a.status === "open").length === 0}
+                onClick={async () => {
+                  if (!user?.uid || !selectedEndpoint) return;
+                  setBusyAction("xdr_correlate");
+                  try {
+                    const open = alerts.filter((a) => a.status === "open");
+                    const id = await correlateOpenAlertsToIncident(user.uid, selectedEndpoint, open, user.email || undefined);
+                    toast({ title: "XDR Incident Correlated", description: `Created incident ${id} from ${open.length} alert(s).` });
+                  } finally {
+                    setBusyAction(null);
+                  }
+                }}
+              >
+                Correlate Open Alerts ({alerts.filter((a) => a.status === "open").length})
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={Boolean(busyAction) || !selectedEndpoint}
+                onClick={async () => {
+                  if (!user?.uid || !selectedEndpoint) return;
+                  setBusyAction("soar_isolate");
+                  try {
+                    await createSafeFirewallPolicy({
+                      ownerUid: user.uid,
+                      endpointId: selectedEndpoint.endpointId,
+                      action: "isolate_host",
+                      reason: "SOAR automated containment from XDR Intelligence",
+                    });
+                    toast({ title: "SOAR Isolation Queued", description: `Host isolation queued for ${selectedEndpoint.hostname}.` });
+                  } finally {
+                    setBusyAction(null);
+                  }
+                }}
+              >
+                SOAR: Isolate Host
+              </Button>
+            </div>
+          </div>
+
+          <div className="space-y-2 max-h-96 overflow-y-auto text-xs">
+            {alerts.length === 0 ? (
+              <p className="text-muted-foreground text-center py-8">No alerts to map for this endpoint.</p>
+            ) : (
+              alerts.map((al) => {
+                const m = mapAlertToMitre(al.ruleId, al.reason);
+                return (
+                  <div key={al.id} className="p-3 rounded-lg border border-border/60 bg-background/40 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="font-bold font-mono">
+                        {m.techniqueId} · {m.tactic} — {m.techniqueName}
+                      </div>
+                      <div className="text-muted-foreground">[{al.severity.toUpperCase()}] {al.ruleId}: {al.reason}</div>
+                    </div>
+                    <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => handlePromote(al)}>
+                      Promote Case
+                    </Button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 7: IMMUTABLE AUDIT & COMPLIANCE LOG */}
+      {tab === "audit" && (
+        <div className="glass-card rounded-xl border p-5 space-y-3">
+          <div>
+            <h2 className="text-sm font-bold">Immutable Audit &amp; Compliance Trail</h2>
+            <p className="text-xs text-muted-foreground">
+              Protected by Firestore rules (`allow update, delete: if false`) — records all administrative commands, isolation events, NEX mode transitions, and incidents.
+            </p>
+          </div>
+          <div className="space-y-1.5 max-h-96 overflow-y-auto font-mono text-xs">
+            {auditLogs.length === 0 ? (
+              <p className="text-muted-foreground text-center py-8 font-sans">No audit records yet.</p>
+            ) : (
+              auditLogs.map((log) => (
+                <div key={log.id} className="p-2.5 rounded-lg border border-border/50 bg-background/40 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-bold text-primary">{log.action}</span>
+                    {log.targetEndpointId ? <span className="text-muted-foreground"> · {log.targetEndpointId}</span> : null}
+                    <div className="text-[11px] text-muted-foreground font-sans">{log.detail}</div>
+                  </div>
+                  <div className="text-[10px] text-muted-foreground text-right">
+                    <div>{log.actorEmail || log.actorUid}</div>
+                    <div>{log.createdAt.toLocaleString()}</div>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}

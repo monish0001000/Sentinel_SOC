@@ -1,411 +1,857 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Network,
   Filter,
-  Upload,
-  Download,
-  X,
   Ban,
   Cpu,
   Globe,
   Info,
+  Circle,
+  Pause,
+  Play,
+  Square,
+  Download,
+  ChevronRight,
+  ChevronDown,
+  Layers,
+  FileCode2,
+  X,
+  HardDrive,
+  Search,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useSelectedEndpoint } from "@/context/EndpointContext";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import {
+  CapturedPacketRecord,
+  CaptureSessionMetadataRecord,
   createSafeFirewallPolicy,
-  EndpointConnectionRecord,
+  PacketStreamSnapshot,
+  saveCaptureSessionMetadata,
+  subscribeCaptureSessions,
+  subscribeEndpointPacketStream,
 } from "@/lib/sentinelFirebaseRepo";
-import { useWebSocket } from "@/hooks/useWebSocket";
+import {
+  appendPacketsToIndexedDb,
+  buildPcapngBlobFromPackets,
+  decodeBase64ToBytes,
+  downloadBlobToComputer,
+  exportSessionAsPcapngBlob,
+} from "@/lib/pcapngRecorder";
 import { EndpointSelectorBar } from "@/components/dashboard/EndpointSelectorBar";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-
-interface ConnectionRow extends EndpointConnectionRecord {
-  uid: string;
-  endpointId: string;
-  endpointHostname: string;
-  appProtocol: string;
-}
-
-const inferAppProtocol = (port: number, fallback: string): string => {
-  switch (port) {
-    case 443:
-      return "HTTPS";
-    case 80:
-      return "HTTP";
-    case 53:
-      return "DNS";
-    case 22:
-      return "SSH";
-    case 3389:
-      return "RDP";
-    case 445:
-      return "SMB";
-    case 21:
-      return "FTP";
-    default:
-      return fallback || "TCP";
-  }
-};
+import { Input } from "@/components/ui/input";
 
 const PROTOCOL_COLORS: Record<string, string> = {
-  HTTPS: "bg-success/15 text-success border-success/30",
-  HTTP: "bg-primary/15 text-primary border-primary/30",
-  DNS: "bg-accent text-accent-foreground border-border",
-  SSH: "bg-warning/15 text-warning border-warning/30",
-  RDP: "bg-destructive/15 text-destructive border-destructive/30",
-  SMB: "bg-warning/15 text-warning border-warning/30",
-  FTP: "bg-primary/15 text-primary border-primary/30",
-  TCP: "bg-muted text-muted-foreground border-border",
+  TLS: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
+  HTTPS: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
+  HTTP: "bg-sky-500/15 text-sky-400 border-sky-500/30",
+  DNS: "bg-violet-500/15 text-violet-400 border-violet-500/30",
+  QUIC: "bg-cyan-500/15 text-cyan-400 border-cyan-500/30",
+  SSH: "bg-amber-500/15 text-amber-400 border-amber-500/30",
+  RDP: "bg-rose-500/15 text-rose-400 border-rose-500/30",
+  TCP: "bg-slate-500/15 text-slate-300 border-slate-500/30",
+  UDP: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30",
+  ICMP: "bg-orange-500/15 text-orange-300 border-orange-500/30",
 };
+
+function formatHexAsciiLines(b64: string): { offset: string; hex: string; ascii: string }[] {
+  if (!b64) return [];
+  const bytes = decodeBase64ToBytes(b64);
+  const lines: { offset: string; hex: string; ascii: string }[] = [];
+  for (let i = 0; i < bytes.length; i += 16) {
+    const slice = bytes.slice(i, i + 16);
+    const hexParts: string[] = [];
+    let ascii = "";
+    for (let j = 0; j < 16; j++) {
+      if (j < slice.length) {
+        const b = slice[j];
+        hexParts.push(b.toString(16).padStart(2, "0"));
+        ascii += b >= 32 && b <= 126 ? String.fromCharCode(b) : ".";
+      } else {
+        hexParts.push("  ");
+        ascii += " ";
+      }
+      if (j === 7) hexParts.push("");
+    }
+    lines.push({
+      offset: i.toString(16).padStart(4, "0"),
+      hex: hexParts.join(" "),
+      ascii,
+    });
+  }
+  return lines;
+}
+
+function matchesDisplayFilter(pkt: CapturedPacketRecord, expr: string): boolean {
+  const q = expr.trim().toLowerCase();
+  if (!q) return true;
+
+  // Support Wireshark-style clauses separated by spaces or &&
+  const clauses = q.split(/\s+&&\s+|\s+/).filter(Boolean);
+  return clauses.every((clause) => {
+    if (clause.includes("==")) {
+      const [k, v] = clause.split("==").map((s) => s.trim());
+      if (!v) return true;
+      if (k === "ip" || k === "ip.addr") return pkt.srcIp.toLowerCase().includes(v) || pkt.dstIp.toLowerCase().includes(v);
+      if (k === "ip.src" || k === "src") return pkt.srcIp.toLowerCase().includes(v);
+      if (k === "ip.dst" || k === "dst") return pkt.dstIp.toLowerCase().includes(v);
+      if (k === "port") return String(pkt.srcPort) === v || String(pkt.dstPort) === v;
+      if (k === "app" || k === "proc") return pkt.processName.toLowerCase().includes(v);
+      if (k === "url") return pkt.browserUrl.toLowerCase().includes(v) || pkt.browserDomain.toLowerCase().includes(v);
+      if (k === "proto") return pkt.protocol.toLowerCase() === v || pkt.transportLayer.toLowerCase() === v;
+    }
+    return (
+      pkt.protocol.toLowerCase().includes(clause) ||
+      pkt.transportLayer.toLowerCase().includes(clause) ||
+      pkt.srcIp.toLowerCase().includes(clause) ||
+      pkt.dstIp.toLowerCase().includes(clause) ||
+      String(pkt.srcPort).includes(clause) ||
+      String(pkt.dstPort).includes(clause) ||
+      pkt.processName.toLowerCase().includes(clause) ||
+      pkt.browserDomain.toLowerCase().includes(clause) ||
+      pkt.browserUrl.toLowerCase().includes(clause) ||
+      pkt.dnsQuery.toLowerCase().includes(clause) ||
+      pkt.tlsSni.toLowerCase().includes(clause) ||
+      pkt.tcpFlags.toLowerCase().includes(clause)
+    );
+  });
+}
 
 const TrafficPage = () => {
   const { user } = useAuth();
   const { toast } = useToast();
-  const { packets: wsPackets, connectionStatus } = useWebSocket();
-  const { endpoints, selectedEndpoint } = useSelectedEndpoint();
+  const { selectedEndpoint } = useSelectedEndpoint();
 
-  const [selectedConn, setSelectedConn] = useState<ConnectionRow | null>(null);
-  const [protocolFilter, setProtocolFilter] = useState<string>("ALL");
-  const [textFilter, setTextFilter] = useState("");
+  const [streamSnap, setStreamSnap] = useState<PacketStreamSnapshot | null>(null);
+  const [packetHistory, setPacketHistory] = useState<CapturedPacketRecord[]>([]);
+  const [sessions, setSessions] = useState<CaptureSessionMetadataRecord[]>([]);
+  const [selectedPacket, setSelectedPacket] = useState<CapturedPacketRecord | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [followStreamPkt, setFollowStreamPkt] = useState<CapturedPacketRecord | null>(null);
+
+  // Filters
+  const [protocolFilter, setProtocolFilter] = useState("ALL");
+  const [captureFilter, setCaptureFilter] = useState("ALL");
+  const [displayFilter, setDisplayFilter] = useState("");
+  const [ipFilter, setIpFilter] = useState("");
+  const [portFilter, setPortFilter] = useState("");
+  const [appFilter, setAppFilter] = useState("");
   const [showFilters, setShowFilters] = useState(true);
   const [blockingIp, setBlockingIp] = useState(false);
 
-  const rows: ConnectionRow[] = useMemo(() => {
-    if (isFirebaseConfigured) {
-      if (!selectedEndpoint) return [];
-      return (selectedEndpoint.activeConnections || []).map((conn, idx) => ({
-        ...conn,
-        uid: `${selectedEndpoint.endpointId}-${conn.localAddress}-${conn.localPort}-${conn.remoteAddress}-${conn.remotePort}-${idx}`,
-        endpointId: selectedEndpoint.endpointId,
-        endpointHostname: selectedEndpoint.hostname,
-        appProtocol: inferAppProtocol(conn.remotePort, conn.protocol),
-      }));
+  // Expandable tree sections
+  const [openLayers, setOpenLayers] = useState<Record<string, boolean>>({
+    frame: true,
+    ip: true,
+    transport: true,
+    app: true,
+    payload: true,
+  });
+
+  // Recording state
+  const [recState, setRecState] = useState<"idle" | "recording" | "paused" | "stopped">("idle");
+  const [recSessionId, setRecSessionId] = useState<string | null>(null);
+  const [recStartedAt, setRecStartedAt] = useState<Date | null>(null);
+  const [recPacketCount, setRecPacketCount] = useState(0);
+  const [recBytes, setRecBytes] = useState(0);
+  const [recSkippedNoRaw, setRecSkippedNoRaw] = useState(0);
+  const [maxSizeMb, setMaxSizeMb] = useState("50");
+  const [maxDurationSec, setMaxDurationSec] = useState("300");
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  const seenPacketKeysRef = useRef<Set<string>>(new Set());
+  const recordedKeysRef = useRef<Set<string>>(new Set());
+
+  const ownerUid = user?.uid;
+  const endpointId = selectedEndpoint?.endpointId;
+
+  useEffect(() => {
+    setPacketHistory([]);
+    setSelectedPacket(null);
+    setSelectedIds(new Set());
+    seenPacketKeysRef.current.clear();
+  }, [endpointId]);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || !ownerUid || !endpointId) {
+      setStreamSnap(null);
+      setSessions([]);
+      return;
     }
+    const u1 = subscribeEndpointPacketStream(ownerUid, endpointId, (snap) => {
+      setStreamSnap(snap);
+      if (!snap || snap.packets.length === 0) return;
+      setPacketHistory((prev) => {
+        const next = [...prev];
+        for (const pkt of snap.packets) {
+          const key = `${pkt.packetNo}-${pkt.srcIp}:${pkt.srcPort}-${pkt.dstIp}:${pkt.dstPort}`;
+          if (!seenPacketKeysRef.current.has(key)) {
+            seenPacketKeysRef.current.add(key);
+            next.push(pkt);
+          }
+        }
+        return next.slice(-500);
+      });
+    });
+    const u2 = subscribeCaptureSessions(ownerUid, endpointId, setSessions);
+    return () => {
+      u1();
+      u2();
+    };
+  }, [ownerUid, endpointId]);
 
-    return wsPackets.map((pkt, idx) => ({
-      uid: pkt.uid || `ws-${idx}`,
-      endpointId: "local-ws",
-      endpointHostname: "Local Stream",
-      protocol: pkt.protocol,
-      localAddress: pkt.src_ip,
-      localPort: pkt.src_port,
-      remoteAddress: pkt.dst_ip,
-      remotePort: pkt.dst_port,
-      state: pkt.action,
-      processName: pkt.process,
-      appProtocol: pkt.app_protocol || inferAppProtocol(pkt.dst_port, pkt.protocol),
+  // Fallback synthesized view ONLY from real activeConnections if packetStream hasn't arrived yet
+  const effectivePackets: CapturedPacketRecord[] = useMemo(() => {
+    if (packetHistory.length > 0) return packetHistory;
+    if (!selectedEndpoint?.activeConnections?.length) return [];
+    return selectedEndpoint.activeConnections.map((c, idx) => ({
+      packetNo: idx + 1,
+      capturedAt: selectedEndpoint.lastSeenAt,
+      srcIp: c.localAddress,
+      dstIp: c.remoteAddress,
+      srcPort: c.localPort,
+      dstPort: c.remotePort,
+      protocol: c.remotePort === 443 ? "TLS" : c.remotePort === 53 ? "DNS" : c.remotePort === 80 ? "HTTP" : c.protocol,
+      transportLayer: c.protocol || "TCP",
+      lengthBytes: 0,
+      processId: c.processId || 0,
+      processName: c.processName || "",
+      interfaceName: "socket_table",
+      tcpFlags: c.state,
+      connectionState: c.state,
+      seqNum: 0,
+      ackNum: 0,
+      ttl: 64,
+      dnsQuery: "",
+      dnsAnswers: "",
+      tlsSni: c.remoteHost || "",
+      tlsVersion: "",
+      browserUrl: c.browserUrl || "UNKNOWN",
+      browserDomain: c.browserDomain || c.remoteHost || "",
+      urlSource: c.urlSource || "unavailable",
+      payloadPreview: "",
+      rawFrameBase64: "",
     }));
-  }, [selectedEndpoint, wsPackets]);
+  }, [packetHistory, selectedEndpoint]);
 
-  const filteredRows = useMemo(() => {
-    return rows.filter((r) => {
-      if (protocolFilter !== "ALL" && r.appProtocol !== protocolFilter) return false;
-      if (textFilter) {
-        const q = textFilter.toLowerCase();
-        return (
-          (r.processName || "").toLowerCase().includes(q) ||
-          (r.remoteHost || "").toLowerCase().includes(q) ||
-          r.remoteAddress.toLowerCase().includes(q) ||
-          r.localAddress.toLowerCase().includes(q) ||
-          String(r.remotePort).includes(q) ||
-          String(r.processId || "").includes(q)
-        );
+  // Recording ingestion into IndexedDB
+  useEffect(() => {
+    if (recState !== "recording" || !recSessionId) return;
+    const newOnes = effectivePackets.filter((p) => {
+      if (captureFilter !== "ALL" && p.protocol !== captureFilter && p.transportLayer !== captureFilter) {
+        return false;
       }
+      const key = `${p.packetNo}-${p.srcIp}:${p.srcPort}-${p.dstIp}:${p.dstPort}`;
+      if (recordedKeysRef.current.has(key)) return false;
+      recordedKeysRef.current.add(key);
       return true;
     });
-  }, [rows, protocolFilter, textFilter]);
+    if (newOnes.length === 0) return;
 
-  const isLive = isFirebaseConfigured
-    ? selectedEndpoint?.computedStatus === "online"
-    : connectionStatus === "connected";
+    appendPacketsToIndexedDb(
+      recSessionId,
+      newOnes.map((p) => ({
+        packetNo: p.packetNo,
+        capturedAt: p.capturedAt,
+        rawFrameBase64: p.rawFrameBase64,
+      }))
+    )
+      .then(({ addedCount, addedBytes, skippedNoRaw }) => {
+        setRecPacketCount((c) => c + addedCount);
+        setRecBytes((b) => b + addedBytes);
+        if (skippedNoRaw > 0) setRecSkippedNoRaw((s) => s + skippedNoRaw);
+      })
+      .catch(() => {
+        // Ignore transient IndexedDB error
+      });
+  }, [effectivePackets, recState, recSessionId, captureFilter]);
 
-  const handleBlockDestination = async (conn: ConnectionRow) => {
-    if (!user?.uid || !isFirebaseConfigured || conn.endpointId === "local-ws") return;
-    setBlockingIp(true);
+  // Recording duration timer + limit guard
+  useEffect(() => {
+    if (recState !== "recording" || !recStartedAt) return;
+    const timer = setInterval(() => {
+      const sec = Math.floor((Date.now() - recStartedAt.getTime()) / 1000);
+      setElapsedSec(sec);
+      const maxDur = Math.max(10, Number(maxDurationSec) || 300);
+      const maxBytes = Math.max(1, Number(maxSizeMb) || 50) * 1024 * 1024;
+      if (sec >= maxDur || recBytes >= maxBytes) {
+        void handleStopRecording("completed");
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recState, recStartedAt, maxDurationSec, maxSizeMb, recBytes]);
+
+  const handleStartRecording = () => {
+    if (!selectedEndpoint) {
+      toast({ title: "Select an endpoint first", variant: "destructive" });
+      return;
+    }
+    const sid = `cap_${selectedEndpoint.endpointId}_${Date.now()}`;
+    recordedKeysRef.current.clear();
+    setRecSessionId(sid);
+    setRecStartedAt(new Date());
+    setRecPacketCount(0);
+    setRecBytes(0);
+    setRecSkippedNoRaw(0);
+    setElapsedSec(0);
+    setRecState("recording");
+    toast({ title: "Packet Recording Started", description: "Buffering real captured frames locally in IndexedDB." });
+  };
+
+  const handleStopRecording = async (status: "completed" | "interrupted" = "completed") => {
+    setRecState("stopped");
+    if (!recSessionId || !selectedEndpoint || !ownerUid || !recStartedAt) return;
+    const stoppedAt = new Date();
+    const durationSec = Math.max(1, Math.floor((stoppedAt.getTime() - recStartedAt.getTime()) / 1000));
     try {
-      const policyId = await createSafeFirewallPolicy({
-        ownerUid: user.uid,
-        endpointId: conn.endpointId,
-        action: "block_ip",
-        targetIp: conn.remoteAddress,
-        direction: "Outbound",
-        reason: `Blocked from Live Traffic (${conn.processName || "process"} -> ${conn.remoteHost || conn.remoteAddress})`,
-        ttlMinutes: 60,
+      await saveCaptureSessionMetadata(ownerUid, {
+        sessionId: recSessionId,
+        endpointId: selectedEndpoint.endpointId,
+        endpointHostname: selectedEndpoint.hostname,
+        startedAt: recStartedAt,
+        stoppedAt,
+        durationSec,
+        packetCount: recPacketCount,
+        fileSizeBytes: recBytes,
+        status,
       });
       toast({
-        title: "Outbound Block Policy Queued",
-        description: `Policy ${policyId} queued for ${conn.endpointHostname} (${conn.remoteAddress}).`,
+        title: "Capture Finalized",
+        description: `${recPacketCount} packet(s) (${(recBytes / 1024).toFixed(1)} KB) ready for PCAPNG download.`,
       });
-    } catch (err: unknown) {
+    } catch {
+      // Metadata save is non-fatal for local download
+    }
+  };
+
+  const handleDownloadPcapng = async (targetSessionId?: string) => {
+    const sid = targetSessionId || recSessionId;
+    if (!sid) return;
+    const { blob, packetCount } = await exportSessionAsPcapngBlob(sid);
+    if (packetCount === 0) {
       toast({
-        title: "Failed to queue policy",
-        description: err instanceof Error ? err.message : "Check permissions",
+        title: "No Raw Packet Bytes Recorded",
+        description: "PCAPNG requires raw Ethernet/IPv4 frames from an elevated Windows raw-socket capture.",
         variant: "destructive",
       });
+      return;
+    }
+    await downloadBlobToComputer(blob, `${sid}.pcapng`);
+    toast({ title: "PCAPNG Downloaded", description: `Saved ${packetCount} packets as ${sid}.pcapng (Wireshark-ready).` });
+  };
+
+  const handleExportSelected = async () => {
+    const chosen = filteredPackets.filter((p) =>
+      selectedIds.has(`${p.packetNo}-${p.srcIp}:${p.srcPort}-${p.dstIp}:${p.dstPort}`)
+    );
+    if (chosen.length === 0) {
+      toast({ title: "No packets selected", variant: "destructive" });
+      return;
+    }
+    const { blob, packetCount } = buildPcapngBlobFromPackets(
+      chosen.map((p) => ({ packetNo: p.packetNo, capturedAt: p.capturedAt, rawFrameBase64: p.rawFrameBase64 }))
+    );
+    if (packetCount > 0) {
+      await downloadBlobToComputer(blob, `sentinel_selected_${Date.now()}.pcapng`);
+      toast({ title: "Selected Packets Exported", description: `${packetCount} packets exported to PCAPNG.` });
+    } else {
+      const jsonBlob = new Blob([JSON.stringify(chosen, null, 2)], { type: "application/json" });
+      await downloadBlobToComputer(jsonBlob, `sentinel_selected_flows_${Date.now()}.json`);
+      toast({ title: "Selected Flows Exported", description: "Exported as JSON (no raw frame bytes on non-root flow)." });
+    }
+  };
+
+  const filteredPackets = useMemo(() => {
+    return effectivePackets.filter((p) => {
+      if (protocolFilter !== "ALL" && p.protocol !== protocolFilter && p.transportLayer !== protocolFilter) return false;
+      if (ipFilter.trim()) {
+        const q = ipFilter.trim().toLowerCase();
+        if (!p.srcIp.toLowerCase().includes(q) && !p.dstIp.toLowerCase().includes(q)) return false;
+      }
+      if (portFilter.trim()) {
+        const q = portFilter.trim();
+        if (String(p.srcPort) !== q && String(p.dstPort) !== q) return false;
+      }
+      if (appFilter.trim()) {
+        const q = appFilter.trim().toLowerCase();
+        if (!p.processName.toLowerCase().includes(q) && !p.browserUrl.toLowerCase().includes(q)) return false;
+      }
+      if (displayFilter.trim() && !matchesDisplayFilter(p, displayFilter)) return false;
+      return true;
+    });
+  }, [effectivePackets, protocolFilter, ipFilter, portFilter, appFilter, displayFilter]);
+
+  const followStreamPackets = useMemo(() => {
+    if (!followStreamPkt) return [];
+    const aIp = followStreamPkt.srcIp;
+    const aPort = followStreamPkt.srcPort;
+    const bIp = followStreamPkt.dstIp;
+    const bPort = followStreamPkt.dstPort;
+    return effectivePackets.filter(
+      (p) =>
+        (p.srcIp === aIp && p.srcPort === aPort && p.dstIp === bIp && p.dstPort === bPort) ||
+        (p.srcIp === bIp && p.srcPort === bPort && p.dstIp === aIp && p.dstPort === aPort)
+    );
+  }, [followStreamPkt, effectivePackets]);
+
+  const hexLines = useMemo(
+    () => (selectedPacket ? formatHexAsciiLines(selectedPacket.rawFrameBase64) : []),
+    [selectedPacket]
+  );
+
+  const handleBlockDestinationIp = async (ip: string) => {
+    if (!selectedEndpoint || !user?.uid || !ip) return;
+    setBlockingIp(true);
+    try {
+      await createSafeFirewallPolicy(user.uid, {
+        targetEndpointId: selectedEndpoint.endpointId,
+        action: "block_ip",
+        targetIp: ip,
+        direction: "Outbound",
+        reason: "Blocked from Wireshark Packet Inspector",
+      });
+      toast({ title: "Block IP Queued", description: `Outbound block for ${ip} queued.` });
+    } catch (err) {
+      toast({ title: "Policy Failed", description: err instanceof Error ? err.message : "Error", variant: "destructive" });
     } finally {
       setBlockingIp(false);
     }
   };
 
+  const protocols = ["ALL", "TLS", "DNS", "HTTP", "QUIC", "TCP", "UDP", "ICMP"];
+
   return (
-    <div className="h-full flex flex-col text-foreground overflow-hidden gap-4">
-      <EndpointSelectorBar contextLabel="Live Traffic" />
+    <div className="space-y-4">
+      <EndpointSelectorBar />
 
-      <div className="glass-card rounded-xl p-4 border border-border/60 space-y-3">
+      {/* Header + Local PCAPNG Recording Controls */}
+      <div className="glass-card rounded-xl border border-border/60 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <Network className="w-6 h-6 text-primary" />
-            <div>
-              <h1 className="text-xl font-bold">
-                Live Endpoint Network Connections {selectedEndpoint ? `— ${selectedEndpoint.hostname}` : ""}
-              </h1>
-              <p className="text-xs text-muted-foreground">
-                Real sockets, owning apps/PIDs, and resolved destination domains for the selected endpoint
-              </p>
-            </div>
-            <div
-              className={cn(
-                "flex items-center gap-2 px-3 py-1 rounded-full text-xs font-mono border",
-                isLive
-                  ? "bg-success/15 text-success border-success/30"
-                  : "bg-muted text-muted-foreground border-border"
-              )}
-            >
-              <span
-                className={cn(
-                  "w-2 h-2 rounded-full",
-                  isLive ? "bg-success animate-pulse" : "bg-muted-foreground"
-                )}
-              />
-              {isLive ? "LIVE STREAM" : endpoints.length > 0 ? "AWAITING HEARTBEAT" : "NO ENDPOINTS"}
-            </div>
+          <div>
+            <h1 className="text-xl font-bold flex items-center gap-2">
+              <Network className="w-5 h-5 text-primary" />
+              Network Packet Inspector
+            </h1>
+            <p className="text-xs text-muted-foreground font-mono mt-0.5">
+              Mode: <span className="text-foreground font-semibold">{streamSnap?.captureMode || "awaiting_stream"}</span>
+              {streamSnap?.interfaceName ? ` · NIC: ${streamSnap.interfaceName}` : ""}
+              {` · Buffered: ${effectivePackets.length} pkts`}
+            </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="px-3 py-1.5 rounded-lg bg-muted/40 border border-border/60 text-xs">
-              <span className="text-muted-foreground">Connections</span>
-              <span className="ml-2 font-mono font-bold text-primary">{filteredRows.length}</span>
-            </div>
-            <button
-              type="button"
-              aria-label="Toggle traffic filters"
-              onClick={() => setShowFilters(!showFilters)}
-              className={cn(
-                "p-2 rounded-lg border transition-colors",
-                showFilters
-                  ? "bg-primary/15 text-primary border-primary/30"
-                  : "bg-muted/40 text-muted-foreground border-border hover:text-foreground"
-              )}
-            >
-              <Filter className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        <div className="flex items-start gap-2 text-[11px] text-muted-foreground bg-muted/40 rounded-lg px-3 py-2 border border-border/50">
-          <Info className="w-3.5 h-3.5 text-primary flex-shrink-0 mt-0.5" />
-          <span>
-            Captured via Windows <code className="font-mono">GetExtendedTcpTable</code> + reverse DNS (or Android{" "}
-            <code className="font-mono">/proc/net/tcp</code> where SELinux permits). Encrypted HTTPS URL paths are never intercepted or decrypted.
-          </span>
-        </div>
-
-        {showFilters && (
-          <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-border/60">
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground">Protocol:</span>
-              <select
-                value={protocolFilter}
-                onChange={(e) => setProtocolFilter(e.target.value)}
-                className="bg-background border border-border rounded-lg px-3 py-1.5 text-sm font-mono focus:outline-none focus:border-primary text-foreground"
-              >
-                <option value="ALL">All</option>
-                <option value="HTTPS">HTTPS (443)</option>
-                <option value="HTTP">HTTP (80)</option>
-                <option value="DNS">DNS (53)</option>
-                <option value="SSH">SSH (22)</option>
-                <option value="RDP">RDP (3389)</option>
-                <option value="SMB">SMB (445)</option>
-                <option value="TCP">Other TCP</option>
-              </select>
-            </div>
-            <div className="flex-1 min-w-[220px]">
-              <input
-                type="text"
-                placeholder="Filter by app (chrome, msedge), domain, IP, or port..."
-                value={textFilter}
-                onChange={(e) => setTextFilter(e.target.value)}
-                className="w-full bg-background border border-border rounded-lg px-3 py-1.5 text-sm font-mono focus:outline-none focus:border-primary"
-              />
-            </div>
-            {(protocolFilter !== "ALL" || textFilter) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setProtocolFilter("ALL");
-                  setTextFilter("");
-                }}
-                className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1"
-              >
-                <X className="w-3 h-3" /> Clear
-              </button>
+          {/* Recording Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            {recState === "idle" || recState === "stopped" ? (
+              <Button size="sm" onClick={handleStartRecording} className="gap-1.5 bg-rose-600 hover:bg-rose-700 text-white">
+                <Circle className="w-3.5 h-3.5 fill-current" />
+                RECORD
+              </Button>
+            ) : recState === "recording" ? (
+              <>
+                <Button size="sm" variant="outline" onClick={() => setRecState("paused")} className="gap-1.5">
+                  <Pause className="w-3.5 h-3.5" />
+                  PAUSE
+                </Button>
+                <Button size="sm" variant="destructive" onClick={() => void handleStopRecording("completed")} className="gap-1.5">
+                  <Square className="w-3.5 h-3.5" />
+                  STOP
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button size="sm" onClick={() => setRecState("recording")} className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white">
+                  <Play className="w-3.5 h-3.5" />
+                  RESUME
+                </Button>
+                <Button size="sm" variant="destructive" onClick={() => void handleStopRecording("completed")} className="gap-1.5">
+                  <Square className="w-3.5 h-3.5" />
+                  STOP
+                </Button>
+              </>
             )}
+
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!recSessionId || recPacketCount === 0}
+              onClick={() => void handleDownloadPcapng()}
+              className="gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" />
+              DOWNLOAD PCAPNG
+            </Button>
+
+            <Button size="sm" variant="outline" onClick={() => void handleExportSelected()} disabled={selectedIds.size === 0} className="gap-1.5">
+              <FileCode2 className="w-3.5 h-3.5" />
+              Export Selected ({selectedIds.size})
+            </Button>
+
+            <Button size="sm" variant="ghost" onClick={() => setShowFilters((s) => !s)} className="gap-1.5">
+              <Filter className="w-3.5 h-3.5" />
+              Filters
+            </Button>
+          </div>
+        </div>
+
+        {/* Recording Status & Limits Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/40 text-xs">
+          <div className="flex flex-wrap items-center gap-4 font-mono">
+            <span className="flex items-center gap-1.5">
+              <HardDrive className="w-3.5 h-3.5 text-primary" />
+              IndexedDB Buffer:{" "}
+              <strong>
+                {recPacketCount} pkts · {(recBytes / 1024).toFixed(1)} KB
+              </strong>
+              {recSkippedNoRaw > 0 && (
+                <span className="text-amber-500">({recSkippedNoRaw} non-raw flows skipped)</span>
+              )}
+            </span>
+            {recState !== "idle" && (
+              <span>
+                Status: <strong className="uppercase text-primary">{recState}</strong> · {elapsedSec}s
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="text-muted-foreground">Capture Filter:</label>
+            <select
+              value={captureFilter}
+              onChange={(e) => setCaptureFilter(e.target.value)}
+              className="h-7 rounded border border-border bg-background px-2 text-xs font-mono"
+            >
+              <option value="ALL">All Traffic</option>
+              <option value="TLS">TLS Only</option>
+              <option value="DNS">DNS Only</option>
+              <option value="HTTP">HTTP Only</option>
+              <option value="TCP">TCP Only</option>
+              <option value="UDP">UDP Only</option>
+            </select>
+            <label className="text-muted-foreground ml-2">Max MB:</label>
+            <Input value={maxSizeMb} onChange={(e) => setMaxSizeMb(e.target.value)} className="h-7 w-16 text-xs font-mono" />
+            <label className="text-muted-foreground">Max Sec:</label>
+            <Input value={maxDurationSec} onChange={(e) => setMaxDurationSec(e.target.value)} className="h-7 w-16 text-xs font-mono" />
+          </div>
+        </div>
+
+        {/* Wireshark Display Filter Bar */}
+        {showFilters && (
+          <div className="space-y-2 pt-2 border-t border-border/40">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[240px]">
+                <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
+                <Input
+                  value={displayFilter}
+                  onChange={(e) => setDisplayFilter(e.target.value)}
+                  placeholder="Display filter (e.g. tls, dns, ip == 142.250, port == 443, app == chrome, url == youtube)"
+                  className="h-8 pl-8 text-xs font-mono"
+                />
+              </div>
+              <Input value={ipFilter} onChange={(e) => setIpFilter(e.target.value)} placeholder="Src/Dst IP" className="h-8 w-32 text-xs font-mono" />
+              <Input value={portFilter} onChange={(e) => setPortFilter(e.target.value)} placeholder="Port" className="h-8 w-20 text-xs font-mono" />
+              <Input value={appFilter} onChange={(e) => setAppFilter(e.target.value)} placeholder="App / URL" className="h-8 w-32 text-xs font-mono" />
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {protocols.map((p) => (
+                <button
+                  key={p}
+                  onClick={() => setProtocolFilter(p)}
+                  className={cn(
+                    "px-2.5 py-0.5 rounded text-[11px] font-mono border transition",
+                    protocolFilter === p
+                      ? "bg-primary text-primary-foreground border-primary"
+                      : "bg-background/60 text-muted-foreground border-border/60 hover:text-foreground"
+                  )}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </div>
 
-      <div className="flex-1 flex gap-4 overflow-hidden min-h-[380px]">
-        <div className="flex-1 flex flex-col glass-card rounded-xl border border-border/60 overflow-hidden">
-          <div className="flex-shrink-0 grid grid-cols-12 gap-2 px-4 py-2.5 bg-muted/40 font-mono text-[10px] font-bold text-muted-foreground border-b border-border uppercase">
-            <div className="col-span-2">Application</div>
-            <div className="col-span-1">Proto</div>
-            <div className="col-span-2">Local Socket</div>
-            <div className="col-span-3">Destination IP:Port</div>
-            <div className="col-span-3">Resolved Domain / Host</div>
-            <div className="col-span-1 text-right">State</div>
-          </div>
+      {/* Main Split: Packet Table + Inspector */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        <div className={cn("glass-card rounded-xl border border-border/60 overflow-hidden", selectedPacket ? "xl:col-span-7" : "xl:col-span-12")}>
+          <div className="overflow-x-auto max-h-[540px] overflow-y-auto">
+            <table className="w-full text-xs">
+              <thead className="sticky top-0 bg-card/95 backdrop-blur border-b border-border/60 text-muted-foreground font-mono text-[11px]">
+                <tr>
+                  <th className="p-2 text-left w-7">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all packets"
+                      checked={filteredPackets.length > 0 && selectedIds.size === filteredPackets.length}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedIds(new Set(filteredPackets.map((p) => `${p.packetNo}-${p.srcIp}:${p.srcPort}-${p.dstIp}:${p.dstPort}`)));
+                        } else {
+                          setSelectedIds(new Set());
+                        }
+                      }}
+                    />
+                  </th>
+                  <th className="p-2 text-left">No.</th>
+                  <th className="p-2 text-left">Time</th>
+                  <th className="p-2 text-left">Source</th>
+                  <th className="p-2 text-left">Destination</th>
+                  <th className="p-2 text-left">Proto</th>
+                  <th className="p-2 text-right">Len</th>
+                  <th className="p-2 text-left">App / Process</th>
+                  <th className="p-2 text-left">Info (DNS / SNI / URL)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/30 font-mono text-[11px]">
+                {filteredPackets.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="p-10 text-center text-muted-foreground font-sans">
+                      {selectedEndpoint
+                        ? "Waiting for live packets from endpoint..."
+                        : "Select an endpoint above to inspect live packets."}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredPackets.map((pkt, idx) => {
+                    const key = `${pkt.packetNo}-${pkt.srcIp}:${pkt.srcPort}-${pkt.dstIp}:${pkt.dstPort}`;
+                    const isSel = selectedPacket?.packetNo === pkt.packetNo && selectedPacket?.srcPort === pkt.srcPort;
+                    const infoText =
+                      pkt.browserUrl !== "UNKNOWN"
+                        ? pkt.browserUrl
+                        : pkt.dnsQuery
+                          ? `DNS ${pkt.dnsQuery}${pkt.dnsAnswers ? ` -> ${pkt.dnsAnswers}` : ""}`
+                          : pkt.tlsSni || pkt.browserDomain || pkt.tcpFlags || "UNKNOWN";
 
-          <div className="flex-1 overflow-y-auto">
-            {filteredRows.map((conn) => (
-              <div
-                key={conn.uid}
-                onClick={() => setSelectedConn(conn)}
-                className={cn(
-                  "grid grid-cols-12 gap-2 px-4 py-2 font-mono text-xs border-b border-border/40 cursor-pointer transition-colors items-center",
-                  selectedConn?.uid === conn.uid ? "bg-primary/10" : "hover:bg-accent/40"
+                    return (
+                      <tr
+                        key={`${key}-${idx}`}
+                        onClick={() => setSelectedPacket(pkt)}
+                        className={cn(
+                          "cursor-pointer hover:bg-primary/5 transition-colors",
+                          isSel && "bg-primary/15"
+                        )}
+                      >
+                        <td className="p-2" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.has(key)}
+                            onChange={(e) => {
+                              setSelectedIds((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(key);
+                                else next.delete(key);
+                                return next;
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="p-2 text-muted-foreground">{pkt.packetNo}</td>
+                        <td className="p-2 whitespace-nowrap">{pkt.capturedAt.toLocaleTimeString()}</td>
+                        <td className="p-2 whitespace-nowrap">{pkt.srcIp}:{pkt.srcPort}</td>
+                        <td className="p-2 whitespace-nowrap">{pkt.dstIp}:{pkt.dstPort}</td>
+                        <td className="p-2">
+                          <span className={cn("px-1.5 py-0.5 rounded border text-[10px] font-bold", PROTOCOL_COLORS[pkt.protocol] || PROTOCOL_COLORS.TCP)}>
+                            {pkt.protocol}
+                          </span>
+                        </td>
+                        <td className="p-2 text-right">{pkt.lengthBytes || "-"}</td>
+                        <td className="p-2 max-w-[140px] truncate">{pkt.processName || "-"}</td>
+                        <td className="p-2 max-w-[260px] truncate text-foreground/90" title={infoText}>
+                          {infoText}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
-              >
-                <div className="col-span-2 flex items-center gap-1.5 font-semibold text-foreground truncate">
-                  <Cpu className="w-3.5 h-3.5 text-primary flex-shrink-0" />
-                  <span className="truncate">
-                    {conn.processName || "unknown"}
-                    {conn.processId ? ` (${conn.processId})` : ""}
-                  </span>
-                </div>
-                <div className="col-span-1">
-                  <span
-                    className={cn(
-                      "px-1.5 py-0.5 rounded text-[9px] font-bold border",
-                      PROTOCOL_COLORS[conn.appProtocol] || PROTOCOL_COLORS.TCP
-                    )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Detailed Packet Inspection Panel */}
+        {selectedPacket && (
+          <div className="xl:col-span-5 glass-card rounded-xl border border-border/60 p-4 space-y-3 max-h-[540px] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-border/50 pb-2">
+              <div className="flex items-center gap-2 text-xs font-bold">
+                <Layers className="w-4 h-4 text-primary" />
+                Packet #{selectedPacket.packetNo} Inspection
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Button size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => setFollowStreamPkt(selectedPacket)}>
+                  Follow Stream
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  className="h-7 text-[11px] gap-1"
+                  disabled={blockingIp || !selectedPacket.dstIp}
+                  onClick={() => void handleBlockDestinationIp(selectedPacket.dstIp)}
+                >
+                  <Ban className="w-3 h-3" />
+                  Block IP
+                </Button>
+                <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setSelectedPacket(null)}>
+                  <X className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            </div>
+
+            {/* Expandable Protocol Tree */}
+            {[
+              {
+                id: "frame",
+                title: `Frame ${selectedPacket.packetNo}: ${selectedPacket.lengthBytes} bytes on ${selectedPacket.interfaceName || "interface"}`,
+                rows: [
+                  ["Timestamp", selectedPacket.capturedAt.toISOString()],
+                  ["Interface", selectedPacket.interfaceName || "Unknown"],
+                  ["Length", `${selectedPacket.lengthBytes} bytes`],
+                ],
+              },
+              {
+                id: "ip",
+                title: `Internet Protocol Version 4, Src: ${selectedPacket.srcIp}, Dst: ${selectedPacket.dstIp}`,
+                rows: [
+                  ["Source IP", selectedPacket.srcIp],
+                  ["Destination IP", selectedPacket.dstIp],
+                  ["TTL", String(selectedPacket.ttl)],
+                  ["Protocol", selectedPacket.transportLayer],
+                ],
+              },
+              {
+                id: "transport",
+                title: `${selectedPacket.transportLayer}, Src Port: ${selectedPacket.srcPort}, Dst Port: ${selectedPacket.dstPort}`,
+                rows: [
+                  ["Source Port", String(selectedPacket.srcPort)],
+                  ["Destination Port", String(selectedPacket.dstPort)],
+                  ["Flags / State", selectedPacket.tcpFlags || selectedPacket.connectionState || "-"],
+                  ["Sequence Number", String(selectedPacket.seqNum)],
+                  ["Acknowledgement Number", String(selectedPacket.ackNum)],
+                ],
+              },
+              {
+                id: "app",
+                title: `Application & Browser Attribution: ${selectedPacket.processName || "Unknown"} (PID ${selectedPacket.processId || 0})`,
+                rows: [
+                  ["Application / Process", `${selectedPacket.processName || "Unknown"} (PID ${selectedPacket.processId || 0})`],
+                  ["Browser URL", selectedPacket.browserUrl],
+                  ["Domain", selectedPacket.browserDomain || "UNKNOWN"],
+                  ["Attribution Source", selectedPacket.urlSource],
+                ],
+              },
+              {
+                id: "payload",
+                title: `Decoded Metadata (DNS / TLS / Payload)`,
+                rows: [
+                  ["DNS Query", selectedPacket.dnsQuery || "-"],
+                  ["DNS Answers", selectedPacket.dnsAnswers || "-"],
+                  ["TLS Version", selectedPacket.tlsVersion || "-"],
+                  ["TLS SNI", selectedPacket.tlsSni || "-"],
+                  ["Payload Preview", selectedPacket.payloadPreview || "(encrypted or empty)"],
+                ],
+              },
+            ].map((sec) => {
+              const isOpen = openLayers[sec.id] !== false;
+              return (
+                <div key={sec.id} className="rounded-lg border border-border/50 bg-background/40 overflow-hidden text-xs">
+                  <button
+                    onClick={() => setOpenLayers((prev) => ({ ...prev, [sec.id]: !isOpen }))}
+                    className="w-full flex items-center gap-1.5 px-2.5 py-1.5 font-semibold text-left hover:bg-muted/40"
                   >
-                    {conn.appProtocol}
-                  </span>
+                    {isOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    <span className="truncate">{sec.title}</span>
+                  </button>
+                  {isOpen && (
+                    <div className="px-3 pb-2 pt-1 space-y-1 border-t border-border/40 font-mono text-[11px]">
+                      {sec.rows.map(([k, v]) => (
+                        <div key={k} className="flex justify-between gap-2">
+                          <span className="text-muted-foreground shrink-0">{k}:</span>
+                          <span className="text-right break-all">{v}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <div className="col-span-2 flex items-center gap-1 text-muted-foreground truncate">
-                  <Upload className="w-3 h-3 opacity-50 flex-shrink-0" />
-                  <span className="truncate">
-                    {conn.localAddress}:{conn.localPort}
-                  </span>
+              );
+            })}
+
+            {/* Raw Hex + ASCII View */}
+            <div className="rounded-lg border border-border/50 bg-[#0B1120] p-2.5 space-y-1">
+              <div className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
+                <Cpu className="w-3.5 h-3.5 text-sky-400" />
+                Raw Packet Bytes (Hex &amp; ASCII)
+              </div>
+              {hexLines.length === 0 ? (
+                <div className="text-[11px] text-slate-400 font-mono py-2">
+                  Raw frame bytes unavailable for this flow (socket-table attribution only).
                 </div>
-                <div className="col-span-3 flex items-center gap-1 text-primary truncate">
-                  <Download className="w-3 h-3 opacity-50 flex-shrink-0" />
-                  <span className="truncate">
-                    {conn.remoteAddress}:{conn.remotePort}
-                  </span>
+              ) : (
+                <pre className="text-[10px] leading-4 font-mono text-slate-200 overflow-x-auto max-h-44">
+                  {hexLines.map((l) => `${l.offset}  ${l.hex}  |${l.ascii}|`).join("\n")}
+                </pre>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Capture Sessions Metadata History */}
+      {sessions.length > 0 && (
+        <div className="glass-card rounded-xl border border-border/60 p-4 space-y-2">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+            <Globe className="w-4 h-4 text-primary" />
+            Capture Session Metadata (Local PCAPNG Files Stored on Admin Computer)
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs font-mono">
+            {sessions.slice(0, 6).map((s) => (
+              <div key={s.id} className="p-2.5 rounded-lg border border-border/50 bg-background/40 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-foreground">{s.sessionId}</div>
+                  <div className="text-[10px] text-muted-foreground">
+                    {s.packetCount} pkts · {(s.fileSizeBytes / 1024).toFixed(1)} KB · {s.durationSec}s · {s.status}
+                  </div>
                 </div>
-                <div className="col-span-3 flex items-center gap-1 text-foreground truncate">
-                  <Globe className="w-3 h-3 text-success opacity-70 flex-shrink-0" />
-                  <span className="truncate">{conn.remoteHost || "—"}</span>
-                </div>
-                <div className="col-span-1 text-right text-[10px] text-muted-foreground truncate">
-                  {conn.state}
-                </div>
+                <Button size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => void handleDownloadPcapng(s.sessionId)}>
+                  <Download className="w-3 h-3" />
+                </Button>
               </div>
             ))}
-
-            {filteredRows.length === 0 && (
-              <div className="flex flex-col items-center justify-center h-full min-h-[260px] text-muted-foreground px-4 text-center">
-                <Network className="w-12 h-12 mb-3 opacity-25" />
-                <p className="font-mono text-sm">
-                  {!selectedEndpoint
-                    ? "No endpoints enrolled yet"
-                    : `No active TCP connections reported for ${selectedEndpoint.hostname}`}
-                </p>
-              </div>
-            )}
           </div>
         </div>
+      )}
 
-        {selectedConn && (
-          <div className="w-80 flex-shrink-0 glass-card rounded-xl border border-border/60 p-4 overflow-y-auto space-y-4">
+      {/* Follow TCP Stream Modal */}
+      {followStreamPkt && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-card border border-border rounded-xl max-w-3xl w-full p-5 space-y-3 max-h-[80vh] flex flex-col">
             <div className="flex items-center justify-between">
-              <h3 className="font-bold text-sm">Connection Details</h3>
-              <button
-                type="button"
-                aria-label="Close connection details"
-                onClick={() => setSelectedConn(null)}
-                className="p-1 rounded hover:bg-muted text-muted-foreground"
-              >
+              <div className="text-sm font-bold flex items-center gap-2">
+                <Info className="w-4 h-4 text-primary" />
+                Follow Stream: {followStreamPkt.srcIp}:{followStreamPkt.srcPort} ↔ {followStreamPkt.dstIp}:{followStreamPkt.dstPort}
+              </div>
+              <Button size="icon" variant="ghost" onClick={() => setFollowStreamPkt(null)}>
                 <X className="w-4 h-4" />
-              </button>
+              </Button>
             </div>
-
-            <div className="space-y-2.5 text-xs">
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Endpoint</span>
-                <span className="font-mono font-semibold">{selectedConn.endpointHostname}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Application</span>
-                <span className="font-mono">
-                  {selectedConn.processName || "unknown"} (PID {selectedConn.processId ?? "?"})
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Protocol</span>
-                <span className="font-mono">
-                  {selectedConn.protocol} / {selectedConn.appProtocol}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Local Socket</span>
-                <span className="font-mono">
-                  {selectedConn.localAddress}:{selectedConn.localPort}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Destination</span>
-                <span className="font-mono text-primary">
-                  {selectedConn.remoteAddress}:{selectedConn.remotePort}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Resolved Host</span>
-                <span className="font-mono break-all text-right">
-                  {selectedConn.remoteHost || "Unresolved"}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">TCP State</span>
-                <span className="font-mono">{selectedConn.state}</span>
-              </div>
+            <div className="text-xs font-mono text-muted-foreground">
+              {followStreamPackets.length} packet(s) in captured window
             </div>
-
-            {isFirebaseConfigured && selectedConn.endpointId !== "local-ws" && (
-              <div className="pt-3 border-t border-border space-y-2">
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  className="w-full gap-2"
-                  disabled={blockingIp}
-                  onClick={() => handleBlockDestination(selectedConn)}
-                >
-                  <Ban className="w-3.5 h-3.5" />
-                  {blockingIp ? "Queuing Block Policy..." : `Block ${selectedConn.remoteAddress}`}
-                </Button>
-                <p className="text-[10px] text-muted-foreground">
-                  Queues a 60-minute allowlisted outbound block policy on {selectedConn.endpointHostname}.
-                </p>
-              </div>
-            )}
+            <div className="flex-1 overflow-y-auto rounded-lg bg-[#0B1120] p-3 font-mono text-xs text-slate-200 space-y-2">
+              {followStreamPackets.map((p, idx) => (
+                <div key={idx} className="border-b border-slate-800 pb-1.5">
+                  <div className="text-[10px] text-sky-400">
+                    #{p.packetNo} {p.srcIp}:{p.srcPort} → {p.dstIp}:{p.dstPort} [{p.tcpFlags || p.protocol}] ({p.lengthBytes} B)
+                  </div>
+                  <div className="text-slate-300 break-all">{p.payloadPreview || p.tlsSni || p.dnsQuery || "(no readable ASCII payload)"}</div>
+                </div>
+              ))}
+            </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 };

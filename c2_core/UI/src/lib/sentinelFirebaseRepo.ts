@@ -35,6 +35,9 @@ export interface EndpointConnectionRecord {
   state: string;
   processId?: number;
   processName?: string;
+  browserUrl?: string;
+  browserDomain?: string;
+  urlSource?: string;
 }
 
 export interface DeviceSensorsRecord {
@@ -1332,5 +1335,156 @@ export async function correlateOpenAlertsToIncident(
     linkedAlertIds: openAlerts.map((a) => a.id),
     sourceIps: ips,
     actorEmail,
+  });
+}
+
+export interface CapturedPacketRecord {
+  packetNo: number;
+  capturedAt: Date;
+  srcIp: string;
+  dstIp: string;
+  srcPort: number;
+  dstPort: number;
+  protocol: string;
+  transportLayer: string;
+  lengthBytes: number;
+  processId: number;
+  processName: string;
+  interfaceName: string;
+  tcpFlags: string;
+  connectionState: string;
+  seqNum: number;
+  ackNum: number;
+  ttl: number;
+  dnsQuery: string;
+  dnsAnswers: string;
+  tlsSni: string;
+  tlsVersion: string;
+  browserUrl: string;
+  browserDomain: string;
+  urlSource: string;
+  payloadPreview: string;
+  rawFrameBase64: string;
+}
+
+export interface PacketStreamSnapshot {
+  endpointId: string;
+  captureMode: string;
+  interfaceName: string;
+  updatedAt: Date;
+  packets: CapturedPacketRecord[];
+}
+
+export interface CaptureSessionMetadataRecord {
+  id: string;
+  sessionId: string;
+  endpointId: string;
+  endpointHostname: string;
+  startedAt: Date;
+  stoppedAt: Date;
+  durationSec: number;
+  packetCount: number;
+  fileSizeBytes: number;
+  status: "completed" | "interrupted";
+}
+
+export function subscribeEndpointPacketStream(
+  ownerUid: string,
+  endpointId: string,
+  onUpdate: (stream: PacketStreamSnapshot | null) => void
+): Unsubscribe {
+  if (!db) return () => {};
+  return onSnapshot(doc(db, "users", ownerUid, "endpoints", endpointId, "packetStream", "latest"), (snap) => {
+    if (!snap.exists()) {
+      onUpdate(null);
+      return;
+    }
+    const d = snap.data();
+    const rawPkts = Array.isArray(d.packets) ? d.packets : [];
+    const packets: CapturedPacketRecord[] = rawPkts.map((p: Record<string, unknown>, idx: number) => ({
+      packetNo: Number(p.packetNo || idx + 1),
+      capturedAt: (p.capturedAt as { toDate?: () => Date } | undefined)?.toDate?.() || new Date(),
+      srcIp: String(p.srcIp || ""),
+      dstIp: String(p.dstIp || ""),
+      srcPort: Number(p.srcPort || 0),
+      dstPort: Number(p.dstPort || 0),
+      protocol: String(p.protocol || "TCP"),
+      transportLayer: String(p.transportLayer || "TCP"),
+      lengthBytes: Number(p.lengthBytes || 0),
+      processId: Number(p.processId || 0),
+      processName: String(p.processName || ""),
+      interfaceName: String(p.interfaceName || ""),
+      tcpFlags: String(p.tcpFlags || ""),
+      connectionState: String(p.connectionState || ""),
+      seqNum: Number(p.seqNum || 0),
+      ackNum: Number(p.ackNum || 0),
+      ttl: Number(p.ttl || 64),
+      dnsQuery: String(p.dnsQuery || ""),
+      dnsAnswers: String(p.dnsAnswers || ""),
+      tlsSni: String(p.tlsSni || ""),
+      tlsVersion: String(p.tlsVersion || ""),
+      browserUrl: String(p.browserUrl || "UNKNOWN"),
+      browserDomain: String(p.browserDomain || ""),
+      urlSource: String(p.urlSource || "unavailable"),
+      payloadPreview: String(p.payloadPreview || ""),
+      rawFrameBase64: String(p.rawFrameBase64 || ""),
+    }));
+    onUpdate({
+      endpointId: String(d.endpointId || endpointId),
+      captureMode: String(d.captureMode || "unknown"),
+      interfaceName: String(d.interfaceName || ""),
+      updatedAt: d.updatedAt?.toDate ? d.updatedAt.toDate() : new Date(),
+      packets,
+    });
+  });
+}
+
+export async function saveCaptureSessionMetadata(
+  ownerUid: string,
+  session: Omit<CaptureSessionMetadataRecord, "id">
+): Promise<void> {
+  if (!db) return;
+  await setDoc(doc(db, "users", ownerUid, "endpoints", session.endpointId, "captureSessions", session.sessionId), {
+    sessionId: session.sessionId,
+    endpointId: session.endpointId,
+    endpointHostname: session.endpointHostname,
+    startedAt: Timestamp.fromDate(session.startedAt),
+    stoppedAt: Timestamp.fromDate(session.stoppedAt),
+    durationSec: session.durationSec,
+    packetCount: session.packetCount,
+    fileSizeBytes: session.fileSizeBytes,
+    status: session.status,
+  });
+}
+
+export function subscribeCaptureSessions(
+  ownerUid: string,
+  endpointId: string,
+  onUpdate: (sessions: CaptureSessionMetadataRecord[]) => void
+): Unsubscribe {
+  if (!db) return () => {};
+  const q = query(
+    collection(db, "users", ownerUid, "endpoints", endpointId, "captureSessions"),
+    orderBy("startedAt", "desc"),
+    limit(20)
+  );
+  return onSnapshot(q, (snap) => {
+    onUpdate(
+      snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: docSnap.id,
+          sessionId: String(d.sessionId || docSnap.id),
+          endpointId: String(d.endpointId || endpointId),
+          endpointHostname: String(d.endpointHostname || ""),
+          startedAt: d.startedAt?.toDate ? d.startedAt.toDate() : new Date(),
+          stoppedAt: d.stoppedAt?.toDate ? d.stoppedAt.toDate() : new Date(),
+          durationSec: Number(d.durationSec || 0),
+          packetCount: Number(d.packetCount || 0),
+          fileSizeBytes: Number(d.fileSizeBytes || 0),
+          status: d.status === "interrupted" ? "interrupted" : "completed",
+        };
+      })
+    );
   });
 }

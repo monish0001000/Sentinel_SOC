@@ -15,6 +15,7 @@ public sealed partial class SafeFirewallManager
     private readonly ILogger<SafeFirewallManager>? _logger;
 
     public bool IsHostIsolated { get; private set; }
+    public IsolationVerificationResult? LastIsolationVerification { get; private set; }
 
     private static readonly HashSet<string> AllowedActions = new(StringComparer.Ordinal)
     {
@@ -363,34 +364,135 @@ public sealed partial class SafeFirewallManager
 
     private async Task<string> IsolateHostAsync(CancellationToken ct)
     {
-        var selfExe = Environment.ProcessPath;
-        if (!string.IsNullOrWhiteSpace(selfExe))
+        // 1. Resolve authenticated Sentinel SOC management endpoints BEFORE locking down outbound
+        var socHosts = new[]
         {
-            await RunNetshIgnoreErrorAsync(new[]
+            "firestore.googleapis.com",
+            "identitytoolkit.googleapis.com",
+            "securetoken.googleapis.com",
+            "www.googleapis.com"
+        };
+        var socIps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var host in socHosts)
+        {
+            try
             {
-                "advfirewall", "firewall", "add", "rule",
-                $"name={RulePrefix}Isolation_AllowAgent",
-                "dir=out", "action=allow", $"program={selfExe}", "enable=yes"
-            }, ct);
+                var addrs = await Dns.GetHostAddressesAsync(host, ct);
+                foreach (var a in addrs)
+                {
+                    if (a.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6)
+                        socIps.Add(a.ToString());
+                }
+            }
+            catch { /* continue */ }
         }
+
+        // Clean any stale isolation rules first
+        await CleanupIsolationRulesAsync(ct);
+
+        // 2. Allow only Sentinel agent -> resolved SOC IPs on TCP/443 (and DNS UDP/53 for token refresh)
+        var selfExe = Environment.ProcessPath;
+        var remoteIpArg = socIps.Count > 0 ? $"remoteip={string.Join(",", socIps.Take(40))}" : null;
+
+        var socRuleArgs = new List<string>
+        {
+            "advfirewall", "firewall", "add", "rule",
+            $"name={RulePrefix}Isolation_AllowSOC",
+            "dir=out", "action=allow", "protocol=TCP", "remoteport=443", "enable=yes"
+        };
+        if (!string.IsNullOrWhiteSpace(selfExe)) socRuleArgs.Add($"program={selfExe}");
+        if (!string.IsNullOrWhiteSpace(remoteIpArg)) socRuleArgs.Add(remoteIpArg);
+        await RunNetshIgnoreErrorAsync(socRuleArgs.ToArray(), ct);
+
         await RunNetshIgnoreErrorAsync(new[]
         {
             "advfirewall", "firewall", "add", "rule",
             $"name={RulePrefix}Isolation_AllowDNS",
             "dir=out", "action=allow", "protocol=UDP", "remoteport=53", "enable=yes"
         }, ct);
-        var res = await RunNetshAsync(new[] { "advfirewall", "set", "allprofiles", "firewallpolicy", "blockinbound,blockoutbound" }, ct);
+
+        // 3. Explicitly block LAN lateral movement ranges
+        await RunNetshIgnoreErrorAsync(new[]
+        {
+            "advfirewall", "firewall", "add", "rule",
+            $"name={RulePrefix}Isolation_BlockLAN",
+            "dir=out", "action=block", "remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16", "enable=yes"
+        }, ct);
+
+        // 4. Enable all profiles and enforce default-deny inbound + outbound
+        await RunNetshIgnoreErrorAsync(new[] { "advfirewall", "set", "allprofiles", "state", "on" }, ct);
+        await RunNetshAsync(new[] { "advfirewall", "set", "allprofiles", "firewallpolicy", "blockinbound,blockoutbound" }, ct);
+
+        // 5. Verify actual connectivity: SOC must succeed, ordinary external IP must be blocked
+        var verification = await VerifyIsolationAsync(ct);
+        LastIsolationVerification = verification;
+
+        if (!verification.SocReachable)
+        {
+            // Safe recovery: never leave an endpoint stranded without SOC control
+            await UnisolateHostAsync(ct);
+            throw new InvalidOperationException($"Isolation rolled back automatically because SOC channel verification failed: {verification.Detail}");
+        }
+
         IsHostIsolated = true;
-        return $"Host isolated (inbound & non-agent outbound blocked; Firebase C2 + DNS preserved): {res}";
+        return verification.ExternalBlocked
+            ? $"Host isolated & verified: ordinary internet + LAN blocked; Sentinel SOC channel preserved ({socIps.Count} SOC IPs allowlisted)."
+            : $"PARTIAL isolation: SOC channel preserved, but external probe 1.1.1.1:443 was not blocked ({verification.Detail}).";
     }
 
     private async Task<string> UnisolateHostAsync(CancellationToken ct)
     {
         var res = await RunNetshAsync(new[] { "advfirewall", "set", "allprofiles", "firewallpolicy", "blockinbound,allowoutbound" }, ct);
-        await RunNetshIgnoreErrorAsync(new[] { "advfirewall", "firewall", "delete", "rule", $"name={RulePrefix}Isolation_AllowAgent" }, ct);
-        await RunNetshIgnoreErrorAsync(new[] { "advfirewall", "firewall", "delete", "rule", $"name={RulePrefix}Isolation_AllowDNS" }, ct);
+        await CleanupIsolationRulesAsync(ct);
         IsHostIsolated = false;
+        LastIsolationVerification = new IsolationVerificationResult
+        {
+            Isolated = false,
+            SocReachable = true,
+            ExternalBlocked = false,
+            VerifiedAtUtc = DateTimeOffset.UtcNow,
+            Detail = "Isolation released; normal outbound policy restored."
+        };
         return $"Host network restored to blockinbound,allowoutbound: {res}";
+    }
+
+    private static async Task CleanupIsolationRulesAsync(CancellationToken ct)
+    {
+        foreach (var suffix in new[] { "Isolation_AllowAgent", "Isolation_AllowSOC", "Isolation_AllowDNS", "Isolation_BlockLAN" })
+        {
+            await RunNetshIgnoreErrorAsync(new[] { "advfirewall", "firewall", "delete", "rule", $"name={RulePrefix}{suffix}" }, ct);
+        }
+    }
+
+    public static async Task<IsolationVerificationResult> VerifyIsolationAsync(CancellationToken ct)
+    {
+        bool socOk = await ProbeTcpAsync("firestore.googleapis.com", 443, 3500, ct);
+        bool extOk = await ProbeTcpAsync("1.1.1.1", 443, 2500, ct);
+        bool extBlocked = !extOk;
+        return new IsolationVerificationResult
+        {
+            Isolated = socOk && extBlocked,
+            SocReachable = socOk,
+            ExternalBlocked = extBlocked,
+            VerifiedAtUtc = DateTimeOffset.UtcNow,
+            Detail = $"SOC(firestore.googleapis.com:443)={(socOk ? "OK" : "FAIL")}, External(1.1.1.1:443)={(extBlocked ? "BLOCKED" : "REACHABLE")}"
+        };
+    }
+
+    private static async Task<bool> ProbeTcpAsync(string host, int port, int timeoutMs, CancellationToken ct)
+    {
+        try
+        {
+            using var tcp = new TcpClient();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(timeoutMs);
+            await tcp.ConnectAsync(host, port, cts.Token);
+            return tcp.Connected;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static async Task<string> QueryManagedRulesAndProfilesAsync(CancellationToken ct)

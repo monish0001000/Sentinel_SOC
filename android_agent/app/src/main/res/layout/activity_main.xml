@@ -318,6 +318,24 @@
                     android:layout_marginTop="8dp"
                     android:text="Allow Camera (Post-Lock Unlock Capture)"
                     android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/textLauncherStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="NEX Protected Launcher: Not set as default HOME. Personal non-root devices require user confirmation via Android HOME role."
+                    android:textColor="#475569"
+                    android:textSize="11sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSetDefaultLauncher"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="SET AS DEFAULT LAUNCHER"
+                    android:textSize="12sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 

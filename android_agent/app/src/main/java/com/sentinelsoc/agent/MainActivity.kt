@@ -52,6 +52,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnLockAdmin: Button
     private lateinit var btnGrantLocation: Button
     private lateinit var btnGrantCamera: Button
+    private lateinit var btnSetDefaultLauncher: Button
+    private lateinit var textLauncherStatus: TextView
     private lateinit var cardUpdateAvailable: View
     private lateinit var textUpdateDetails: TextView
     private lateinit var btnInstallUpdate: Button
@@ -112,6 +114,8 @@ class MainActivity : AppCompatActivity() {
         btnLockAdmin = findViewById(R.id.btnEnableLockAdmin)
         btnGrantLocation = findViewById(R.id.btnGrantLocation)
         btnGrantCamera = findViewById(R.id.btnGrantCamera)
+        btnSetDefaultLauncher = findViewById(R.id.btnSetDefaultLauncher)
+        textLauncherStatus = findViewById(R.id.textLauncherStatus)
         cardUpdateAvailable = findViewById(R.id.cardUpdateAvailable)
         textUpdateDetails = findViewById(R.id.textUpdateDetails)
         btnInstallUpdate = findViewById(R.id.btnInstallUpdate)
@@ -144,6 +148,10 @@ class MainActivity : AppCompatActivity() {
 
         btnGrantCamera.setOnClickListener {
             cameraPermLauncher.launch(Manifest.permission.CAMERA)
+        }
+
+        btnSetDefaultLauncher.setOnClickListener {
+            requestDefaultLauncherRole()
         }
 
         findViewById<Button>(R.id.btnImportJson).setOnClickListener {
@@ -275,6 +283,52 @@ class MainActivity : AppCompatActivity() {
 
         val hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         btnGrantCamera.text = if (hasCam) "Camera Ready ✓" else "Allow Camera (Unlock Capture)"
+
+        val isDefaultHome = isSentinelDefaultLauncher()
+        btnSetDefaultLauncher.text = if (isDefaultHome) "Default NEX Launcher Verified ✓" else "SET AS DEFAULT LAUNCHER"
+        textLauncherStatus.text = if (isDefaultHome) {
+            "NEX Launcher Verified ✓: Sentinel SOC is the active default HOME launcher. Note: On personal non-root devices without Device Owner, users can still change HOME in Android Settings."
+        } else {
+            "NEX Protected Launcher: Tap 'SET AS DEFAULT LAUNCHER' to grant the Android HOME role so Protected Mode displays only approved apps."
+        }
+    }
+
+    private fun isSentinelDefaultLauncher(): Boolean {
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val res = packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+        return res?.activityInfo?.packageName == packageName
+    }
+
+    private val homeRoleLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        refreshPermissionButtons()
+        if (isSentinelDefaultLauncher()) {
+            Toast.makeText(this, "Sentinel NEX verified as default launcher!", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "Sentinel NEX was not selected as default launcher.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun requestDefaultLauncherRole() {
+        // Ensure SentinelNexLauncherActivity is enabled so Android lists it in HOME chooser
+        runCatching {
+            packageManager.setComponentEnabledSetting(
+                ComponentName(this, com.sentinelsoc.agent.nex.SentinelNexLauncherActivity::class.java),
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP
+            )
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val rm = getSystemService(android.app.role.RoleManager::class.java)
+            if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_HOME) && !rm.isRoleHeld(android.app.role.RoleManager.ROLE_HOME)) {
+                homeRoleLauncher.launch(rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_HOME))
+                return
+            }
+        }
+        runCatching {
+            homeRoleLauncher.launch(Intent(android.provider.Settings.ACTION_HOME_SETTINGS))
+        }.onFailure {
+            Toast.makeText(this, "Open Android Settings -> Default Apps -> Home app and select Sentinel SOC.", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun validateBundleUi(): Boolean {
