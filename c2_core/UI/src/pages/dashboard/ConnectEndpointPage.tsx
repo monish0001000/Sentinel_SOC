@@ -27,27 +27,27 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
 const WINDOWS_RELEASE = {
-  version: "1.5.1",
-  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, Audited Isolation + Wireshark Capture + Kiosk + FIM)",
+  version: "1.5.2",
+  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, Happy-Eyeballs Isolation + Wireshark Capture + Kiosk + FIM)",
   fileName: "SentinelAgentSetup.exe",
-  fileSize: "193.3 MB (202,663,434 bytes)",
-  sha256: "737049cf97a94641c2d0060fdbb3247eb358bf2a4922a3ac76a73beca681872e",
+  fileSize: "193.3 MB (202,666,528 bytes)",
+  sha256: "a8da144b03a589ffaae875e0660fb6c002e8ddd061cf17443129256f6aa12874",
   downloadUrl:
     import.meta.env.VITE_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.1/SentinelAgentSetup.exe",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.1",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.2/SentinelAgentSetup.exe",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.2",
 };
 
 const ANDROID_RELEASE = {
-  version: "1.5.1",
+  version: "1.5.2",
   compatibility: "Android 8.0+ (Default HOME Launcher Onboarding, MediaProjection Monitor & Flow Attribution)",
   fileName: "SentinelAgent.apk",
   fileSize: "4.5 MB (4,759,306 bytes)",
-  sha256: "23b3f9b521ac4ed1dd56b190f4d546102a269b9f9cb9b910fdf6069b1574d6a2",
+  sha256: "443e377acbfb1b8b3979b04729eabfbf443f3a33728e159f71ced1473be0246d8",
   downloadUrl:
     import.meta.env.VITE_ANDROID_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.1/SentinelAgent.apk",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.1",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.2/SentinelAgent.apk",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.2",
 };
 
 const ConnectEndpointPage = () => {
