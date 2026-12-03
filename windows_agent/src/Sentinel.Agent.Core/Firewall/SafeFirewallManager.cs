@@ -463,7 +463,11 @@ public sealed partial class SafeFirewallManager
 
     private static async Task ApplySocAllowRuleAsync(string? selfExe, HashSet<string> socIps, CancellationToken ct)
     {
-        var remoteIpArg = socIps.Count > 0 ? $"remoteip={string.Join(",", socIps.Take(40))}" : null;
+        var orderedIps = socIps
+            .OrderBy(ip => ip.Contains(':') ? 1 : 0)
+            .Take(40)
+            .ToArray();
+        var remoteIpArg = orderedIps.Length > 0 ? $"remoteip={string.Join(",", orderedIps)}" : null;
         var socRuleArgs = new List<string>
         {
             "advfirewall", "firewall", "add", "rule",
@@ -524,11 +528,51 @@ public sealed partial class SafeFirewallManager
     {
         try
         {
-            using var tcp = new TcpClient();
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(timeoutMs);
-            await tcp.ConnectAsync(host, port, cts.Token);
-            return tcp.Connected;
+            IPAddress[] addrs;
+            if (IPAddress.TryParse(host, out var literal))
+            {
+                addrs = new[] { literal };
+            }
+            else
+            {
+                addrs = await Dns.GetHostAddressesAsync(host, ct);
+            }
+
+            // Race up to 4 IPv4 + 2 IPv6 addresses concurrently (true Happy Eyeballs)
+            var candidates = addrs
+                .OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
+                .Take(6)
+                .ToArray();
+            if (candidates.Length == 0) return false;
+
+            using var raceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            raceCts.CancelAfter(timeoutMs);
+
+            var tasks = candidates.Select(async addr =>
+            {
+                using var tcp = new TcpClient(addr.AddressFamily);
+                await tcp.ConnectAsync(addr, port, raceCts.Token);
+                return tcp.Connected;
+            }).ToList();
+
+            while (tasks.Count > 0)
+            {
+                var finished = await Task.WhenAny(tasks);
+                tasks.Remove(finished);
+                try
+                {
+                    if (await finished)
+                    {
+                        raceCts.Cancel();
+                        return true;
+                    }
+                }
+                catch
+                {
+                    // Try remaining tasks
+                }
+            }
+            return false;
         }
         catch
         {

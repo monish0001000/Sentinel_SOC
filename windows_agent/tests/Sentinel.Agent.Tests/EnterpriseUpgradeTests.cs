@@ -7,6 +7,7 @@ using Xunit;
 
 namespace Sentinel.Agent.Tests;
 
+[Collection("FIM")]
 public sealed class EnterpriseUpgradeTests : IDisposable
 {
     private readonly string _tempDir;
