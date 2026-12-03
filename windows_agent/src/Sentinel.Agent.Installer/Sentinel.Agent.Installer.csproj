@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>1.5.2</Version>
+    <Company>Sentinel SOC</Company>
+    <Product>Sentinel Windows Endpoint Agent Installer</Product>
+    <AssemblyName>SentinelAgentSetup</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sentinel.Agent.Core\Sentinel.Agent.Core.csproj" />
+  </ItemGroup>
+
+  <!-- Embedded self-contained Service & Workspace EXE payloads when built for release -->
+  <ItemGroup Condition="Exists('Payload\Sentinel.Agent.Service.exe')">
+    <EmbeddedResource Include="Payload\Sentinel.Agent.Service.exe" LogicalName="Sentinel.Agent.Service.exe" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('Payload\Sentinel.Nex.Workspace.exe')">
+    <EmbeddedResource Include="Payload\Sentinel.Nex.Workspace.exe" LogicalName="Sentinel.Nex.Workspace.exe" />
+  </ItemGroup>
+</Project>

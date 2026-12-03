@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Version>1.5.2</Version>
+    <Company>Sentinel SOC</Company>
+    <Product>Sentinel NEX Protected Workspace</Product>
+    <AssemblyName>Sentinel.Nex.Workspace</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sentinel.Agent.Core\Sentinel.Agent.Core.csproj" />
+  </ItemGroup>
+</Project>
