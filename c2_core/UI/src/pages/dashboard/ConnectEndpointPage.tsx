@@ -27,27 +27,27 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
 const WINDOWS_RELEASE = {
-  version: "1.5.2",
-  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, Happy-Eyeballs Isolation + Wireshark Capture + Kiosk + FIM)",
+  version: "1.5.3",
+  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, Auto Re-Enroll + Heartbeat Priority + Kiosk + FIM)",
   fileName: "SentinelAgentSetup.exe",
-  fileSize: "193.3 MB (202,666,528 bytes)",
-  sha256: "a8da144b03a589ffaae875e0660fb6c002e8ddd061cf17443129256f6aa12874",
+  fileSize: "193.3 MB (202,667,834 bytes)",
+  sha256: "8837b83fc1a49ed639bacbb902eb908bb3708b541cc8543620103e1a296e6ad3",
   downloadUrl:
     import.meta.env.VITE_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.2/SentinelAgentSetup.exe",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.2",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.3/SentinelAgentSetup.exe",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.3",
 };
 
 const ANDROID_RELEASE = {
-  version: "1.5.2",
-  compatibility: "Android 8.0+ (Default HOME Launcher Onboarding, MediaProjection Monitor & Flow Attribution)",
+  version: "1.5.3",
+  compatibility: "Android 8.0+ (Clean Re-Enroll, Default HOME Launcher, MediaProjection Monitor & Lock)",
   fileName: "SentinelAgent.apk",
-  fileSize: "4.5 MB (4,759,306 bytes)",
-  sha256: "443e377acbfb1b8b3979b04729eabfbf443f3a33728e159f71ced1473be0246d8",
+  fileSize: "4.5 MB (4,759,706 bytes)",
+  sha256: "af95ec9b2c3018af3e8e4406c07f4777839cabe612b30d59ead0359a9359e0e9",
   downloadUrl:
     import.meta.env.VITE_ANDROID_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.2/SentinelAgent.apk",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.2",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.3/SentinelAgent.apk",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.3",
 };
 
 const ConnectEndpointPage = () => {
