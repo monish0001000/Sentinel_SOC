@@ -438,6 +438,18 @@ public sealed class DurableQueueStore : IDisposable
         }
     }
 
+    public void ClearAll()
+    {
+        lock (_lock)
+        {
+            using var conn = new SqliteConnection(ConnectionString);
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM telemetry_queue;";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();

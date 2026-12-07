@@ -289,23 +289,29 @@ class FirebaseRestClient(private val config: AgentConfig) {
     }
 
     fun uploadAlert(identity: AgentIdentity, idToken: String, alert: SecurityAlert) {
-        val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}/alerts?documentId=${alert.idempotencyKey}"
+        val safeKey = alert.idempotencyKey.replace("/", "_").replace("\\", "_").trim().take(64)
+            .ifBlank { "alert_${System.currentTimeMillis()}" }
+        val safeSev = when (alert.severity.lowercase()) {
+            "critical", "high", "medium", "low" -> alert.severity.lowercase()
+            else -> "low"
+        }
+        val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}/alerts?documentId=$safeKey"
         val evFields = JSONObject()
         alert.evidence.forEach { (k, v) -> evFields.put(k, strVal(v)) }
 
         val payload = JSONObject().put(
             "fields",
             JSONObject()
-                .put("endpointId", strVal(alert.endpointId))
-                .put("idempotencyKey", strVal(alert.idempotencyKey))
-                .put("ruleId", strVal(alert.ruleId))
-                .put("ruleVersion", strVal(alert.ruleVersion))
-                .put("severity", strVal(alert.severity))
+                .put("endpointId", strVal(identity.endpointId))
+                .put("idempotencyKey", strVal(safeKey))
+                .put("ruleId", strVal(alert.ruleId.ifBlank { "SENTINEL-ANDROID" }))
+                .put("ruleVersion", strVal(alert.ruleVersion.ifBlank { "1.5.2" }))
+                .put("severity", strVal(safeSev))
                 .put("eventTime", tsVal(alert.eventTimeIso))
                 .put("reason", strVal(alert.reason.take(1000)))
                 .put("confidenceNotes", strVal(alert.confidenceNotes))
                 .put("enforced", boolVal(alert.enforced))
-                .put("status", strVal(alert.status))
+                .put("status", strVal("open"))
                 .put("evidence", JSONObject().put("mapValue", JSONObject().put("fields", evFields)))
         )
         sendIdempotentCreate(url, idToken, payload)

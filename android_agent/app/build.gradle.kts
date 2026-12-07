@@ -11,8 +11,8 @@ android {
         applicationId = "com.sentinelsoc.agent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 152
-        versionName = "1.5.2"
+        versionCode = 153
+        versionName = "1.5.3"
     }
 
     signingConfigs {

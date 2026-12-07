@@ -74,6 +74,20 @@ public static class InstallEngine
             log("Writing agent configuration...");
             var json = JsonSerializer.Serialize(options.Config, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(configPath, json);
+
+            // Fresh enrollment bundle during install/re-install must clear any stale prior endpoint identity/queue
+            if (!isRepair && !string.IsNullOrWhiteSpace(options.Config.EnrollmentToken))
+            {
+                foreach (var staleFile in new[] { "identity.json", "queue.db", "queue.db-wal", "queue.db-shm" })
+                {
+                    var p = Path.Combine(options.DataDir, staleFile);
+                    if (File.Exists(p))
+                    {
+                        try { File.Delete(p); } catch { /* ignore */ }
+                    }
+                }
+                log("Cleared previous endpoint identity for fresh enrollment.");
+            }
         }
 
         if (!IsServiceInstalled())

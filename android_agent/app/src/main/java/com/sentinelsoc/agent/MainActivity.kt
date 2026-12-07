@@ -367,6 +367,9 @@ class MainActivity : AppCompatActivity() {
                 ownerUid = b.ownerUid,
                 enrollmentToken = b.enrollmentToken
             )
+            if (existingId != null && (existingCfg?.enrollmentToken != cfg.enrollmentToken || existingCfg.ownerUid != cfg.ownerUid)) {
+                identityStore.clearAll()
+            }
             identityStore.saveConfig(cfg)
             validationText.text = "Bundle saved. Starting Sentinel background agent..."
             sendServiceAction(SentinelAgentService.ACTION_START)

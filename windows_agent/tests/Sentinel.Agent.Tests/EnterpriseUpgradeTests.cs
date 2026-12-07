@@ -184,6 +184,8 @@ public sealed class EnterpriseUpgradeTests : IDisposable
         using (var store2 = new DurableQueueStore(dbPath))
         {
             Assert.True(store2.GetPendingCount() >= 3);
+            store2.ClearAll();
+            Assert.Equal(0, store2.GetPendingCount());
         }
     }
 

@@ -408,6 +408,11 @@ class SentinelAgentService : Service() {
                         val idToken = firebase.ensureValidIdToken(currentId) { updated ->
                             identityStore.saveIdentity(updated)
                         }
+                        activeFirebaseClient = firebase
+                        activeIdToken = idToken
+                        val pending = queueDb.getPendingCount()
+                        val syncState = if (pending == 0) "synced" else "syncing"
+                        firebase.uploadHeartbeat(currentId, idToken, snap, pending, syncState, screenMonitor.state)
                         drainQueue(firebase, currentId, idToken)
 
                         // Execute NEX deployments and control policies FIRST so heavy inventory uploads never delay ACKs
@@ -435,11 +440,6 @@ class SentinelAgentService : Service() {
                             return
                         }
 
-                        activeFirebaseClient = firebase
-                        activeIdToken = idToken
-                        val pending = queueDb.getPendingCount()
-                        val syncState = if (pending == 0) "synced" else "syncing"
-                        firebase.uploadHeartbeat(currentId, idToken, snap, pending, syncState, screenMonitor.state)
                         runCatching {
                             firebase.uploadPacketStreamFromConnections(currentId, idToken, snap.activeConnections, snap.capturedAtIso)
                         }
@@ -532,6 +532,9 @@ class SentinelAgentService : Service() {
                         QueueItemType.TELEMETRY_SAMPLE -> firebase.uploadTelemetrySample(identity, idToken, deserializeTelemetry(item.payloadJson))
                         QueueItemType.NEX_ACK -> firebase.uploadNexAck(identity, idToken, deserializeNexAck(item.payloadJson))
                     }
+                    doneIds.add(item.id)
+                } catch (authEx: com.sentinelsoc.agent.firebase.FirebaseAuthException) {
+                    AgentRuntimeState.log("Dropped rejected queue item ${item.id} (${item.itemType}): ${authEx.message}")
                     doneIds.add(item.id)
                 } catch (e: Exception) {
                     queueDb.incrementAttempt(item.id)

@@ -65,7 +65,7 @@ public sealed class AgentWorker : BackgroundService
         nexEnforcer.RestoreCachedPolicyIfAny(queueStore.GetStateValue("nex_active_policy"));
         var backoff = new BackoffPolicy(TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(10));
 
-        AgentIdentity? identity = await EnsureEnrolledAsync(config, identityStore, firebase, telemetryCollector, backoff, stoppingToken);
+        AgentIdentity? identity = await EnsureEnrolledAsync(config, identityStore, queueStore, firebase, telemetryCollector, backoff, stoppingToken);
         if (identity == null) return;
 
         using var secMonitor = new SecurityEventMonitor(
@@ -187,34 +187,7 @@ public sealed class AgentWorker : BackgroundService
                     {
                         var idToken = await firebase.EnsureValidIdTokenAsync(identity, updated => identityStore.Save(updated), stoppingToken);
 
-                        // 1. Drain durable queue (Alerts, PolicyAcks, Historical Samples)
-                        await DrainQueueAsync(firebase, identity, idToken, queueStore, stoppingToken);
-
-                        // 2. Upload lightweight inventory subcollection ONLY when installed apps change
-                        if (latestInstalledApps != null && !string.IsNullOrEmpty(lastInstalledHash) &&
-                            !string.Equals(lastInstalledHash, lastUploadedInventoryHash, StringComparison.Ordinal))
-                        {
-                            await firebase.UploadInventoryAsync(identity, idToken, lastInstalledHash, latestInstalledApps, stoppingToken);
-                            lastUploadedInventoryHash = lastInstalledHash;
-                        }
-
-                        // 2b. Check release manifest periodically (every 10 minutes)
-                        if ((now - lastReleaseCheck).TotalSeconds >= 600 || latestUpdateStatus == null)
-                        {
-                            lastReleaseCheck = now;
-                            try
-                            {
-                                var manifest = await firebase.FetchReleaseManifestAsync("windows", idToken, stoppingToken);
-                                latestUpdateStatus = WindowsReleaseUpdater.EvaluateRelease(snapshot.AgentVersion, manifest);
-                                WindowsReleaseUpdater.WriteWorkspaceUpdateBanner(_dataDir, snapshot.AgentVersion, latestUpdateStatus, manifest);
-                            }
-                            catch (Exception relEx)
-                            {
-                                _logger.LogDebug(relEx, "Non-fatal release check error.");
-                            }
-                        }
-
-                        // 2c. Upload current heartbeat & latest metrics (+ lightweight NEX state & updateStatus)
+                        // 1. Upload current heartbeat & latest metrics FIRST so endpoint online presence is never starved
                         packetCapture.UpdateConnectionsSnapshot(snapshot.ActiveConnections);
                         foreach (var conn in snapshot.ActiveConnections)
                         {
@@ -236,6 +209,33 @@ public sealed class AgentWorker : BackgroundService
                             null,
                             nexEnforcer.CurrentState,
                             latestUpdateStatus);
+
+                        // 2. Drain durable queue (Alerts, PolicyAcks, Historical Samples)
+                        await DrainQueueAsync(firebase, identity, idToken, queueStore, stoppingToken);
+
+                        // 3. Upload lightweight inventory subcollection ONLY when installed apps change
+                        if (latestInstalledApps != null && !string.IsNullOrEmpty(lastInstalledHash) &&
+                            !string.Equals(lastInstalledHash, lastUploadedInventoryHash, StringComparison.Ordinal))
+                        {
+                            await firebase.UploadInventoryAsync(identity, idToken, lastInstalledHash, latestInstalledApps, stoppingToken);
+                            lastUploadedInventoryHash = lastInstalledHash;
+                        }
+
+                        // 3b. Check release manifest periodically (every 10 minutes)
+                        if ((now - lastReleaseCheck).TotalSeconds >= 600 || latestUpdateStatus == null)
+                        {
+                            lastReleaseCheck = now;
+                            try
+                            {
+                                var manifest = await firebase.FetchReleaseManifestAsync("windows", idToken, stoppingToken);
+                                latestUpdateStatus = WindowsReleaseUpdater.EvaluateRelease(snapshot.AgentVersion, manifest);
+                                WindowsReleaseUpdater.WriteWorkspaceUpdateBanner(_dataDir, snapshot.AgentVersion, latestUpdateStatus, manifest);
+                            }
+                            catch (Exception relEx)
+                            {
+                                _logger.LogDebug(relEx, "Non-fatal release check error.");
+                            }
+                        }
 
                         try
                         {
@@ -342,6 +342,7 @@ public sealed class AgentWorker : BackgroundService
     private async Task<AgentIdentity?> EnsureEnrolledAsync(
         AgentConfig config,
         DpapiIdentityStore identityStore,
+        DurableQueueStore queueStore,
         FirebaseClient firebase,
         SystemTelemetryCollector collector,
         BackoffPolicy backoff,
@@ -350,8 +351,24 @@ public sealed class AgentWorker : BackgroundService
         var existing = identityStore.Load();
         if (existing != null && !string.IsNullOrWhiteSpace(existing.RefreshToken))
         {
-            _logger.LogInformation("Loaded enrolled endpoint identity. EndpointId={EndpointId}", existing.EndpointId);
-            return existing;
+            var cfgTokenHash = !string.IsNullOrWhiteSpace(config.EnrollmentToken)
+                ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(config.EnrollmentToken.Trim()))).ToLowerInvariant()
+                : string.Empty;
+
+            var tokenChanged = !string.IsNullOrEmpty(cfgTokenHash) &&
+                               !string.Equals(cfgTokenHash, existing.EnrollmentTokenHash, StringComparison.OrdinalIgnoreCase);
+            var ownerChanged = !string.IsNullOrWhiteSpace(config.OwnerUid) &&
+                               !string.Equals(config.OwnerUid.Trim(), existing.OwnerUid, StringComparison.OrdinalIgnoreCase);
+
+            if (!tokenChanged && !ownerChanged)
+            {
+                _logger.LogInformation("Loaded enrolled endpoint identity. EndpointId={EndpointId}", existing.EndpointId);
+                return existing;
+            }
+
+            _logger.LogWarning("New EnrollmentToken or OwnerUid detected in config.json; clearing stale identity {EndpointId} for fresh enrollment.", existing.EndpointId);
+            identityStore.Delete();
+            queueStore.ClearAll();
         }
 
         if (string.IsNullOrWhiteSpace(config.EnrollmentToken) || string.IsNullOrWhiteSpace(config.OwnerUid))
@@ -426,11 +443,16 @@ public sealed class AgentWorker : BackgroundService
                     }
                     completedIds.Add(item.Id);
                 }
+                catch (FirebaseAuthException authEx)
+                {
+                    _logger.LogWarning(authEx, "Dropping rejected queue item {Id} ({Type}) after heartbeat succeeded so it does not block telemetry.", item.Id, item.ItemType);
+                    completedIds.Add(item.Id);
+                }
                 catch
                 {
                     queueStore.IncrementAttempt(item.Id);
                     if (completedIds.Count > 0) queueStore.MarkCompleted(completedIds);
-                    throw; // Stop draining on first failure so backoff kicks in
+                    throw; // Stop draining on transient network failure so backoff kicks in
                 }
             }
 

@@ -538,23 +538,34 @@ public sealed class FirebaseClient : IDisposable
 
     public async Task UploadAlertAsync(AgentIdentity identity, string idToken, SecurityAlert alert, CancellationToken ct)
     {
-        var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/alerts?documentId={Uri.EscapeDataString(alert.IdempotencyKey)}";
-        var evidenceFields = alert.Evidence.ToDictionary(kv => kv.Key, kv => (object)StringVal(kv.Value));
+        var safeKey = string.IsNullOrWhiteSpace(alert.IdempotencyKey)
+            ? $"alert_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}"
+            : alert.IdempotencyKey.Replace("/", "_").Replace("\\", "_").Trim();
+        if (safeKey.Length > 64) safeKey = safeKey[..64];
+
+        var safeSeverity = alert.Severity?.ToLowerInvariant() switch
+        {
+            "critical" or "high" or "medium" or "low" => alert.Severity.ToLowerInvariant(),
+            _ => "low"
+        };
+
+        var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/alerts?documentId={Uri.EscapeDataString(safeKey)}";
+        var evidenceFields = alert.Evidence.ToDictionary(kv => kv.Key, kv => (object)StringVal(kv.Value ?? string.Empty));
 
         var payload = new
         {
             fields = new
             {
-                endpointId = StringVal(alert.EndpointId),
-                idempotencyKey = StringVal(alert.IdempotencyKey),
-                ruleId = StringVal(alert.RuleId),
-                ruleVersion = StringVal(alert.RuleVersion),
-                severity = StringVal(alert.Severity),
-                eventTime = TimestampVal(alert.EventTime),
+                endpointId = StringVal(identity.EndpointId),
+                idempotencyKey = StringVal(safeKey),
+                ruleId = StringVal(string.IsNullOrWhiteSpace(alert.RuleId) ? "SENTINEL-RULE" : alert.RuleId),
+                ruleVersion = StringVal(string.IsNullOrWhiteSpace(alert.RuleVersion) ? "1.5.2" : alert.RuleVersion),
+                severity = StringVal(safeSeverity),
+                eventTime = TimestampVal(alert.EventTime == default ? DateTimeOffset.UtcNow : alert.EventTime),
                 reason = StringVal(alert.Reason.Length > 1000 ? alert.Reason[..1000] : alert.Reason),
-                confidenceNotes = StringVal(alert.ConfidenceNotes),
+                confidenceNotes = StringVal(alert.ConfidenceNotes ?? string.Empty),
                 enforced = BoolVal(alert.Enforced),
-                status = StringVal(alert.Status),
+                status = StringVal("open"),
                 evidence = new { mapValue = new { fields = evidenceFields } }
             }
         };
