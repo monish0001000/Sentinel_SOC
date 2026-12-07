@@ -367,7 +367,7 @@ class MainActivity : AppCompatActivity() {
                 ownerUid = b.ownerUid,
                 enrollmentToken = b.enrollmentToken
             )
-            if (existingId != null && (existingCfg?.enrollmentToken != cfg.enrollmentToken || existingCfg.ownerUid != cfg.ownerUid)) {
+            if (existingId != null && (existingCfg?.enrollmentToken != cfg.enrollmentToken || existingCfg?.ownerUid != cfg.ownerUid)) {
                 identityStore.clearAll()
             }
             identityStore.saveConfig(cfg)
