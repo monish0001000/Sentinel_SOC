@@ -1,150 +1,253 @@
-import { useState, useEffect } from "react";
-import { Search, Database, Filter, Calendar } from "lucide-react";
-import { cn } from "@/lib/utils";
-
-const API_URL = "http://localhost:8000";
-
-interface LogEntry {
-    id: string;
-    timestamp: string;
-    level: string;
-    message: string;
-    source: string;
-    type: string;
-    metadata: string;
-}
+import { useEffect, useMemo, useState } from "react";
+import { ScrollText, Search, Download, DatabaseZap } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { EndpointSelectorBar } from "@/components/dashboard/EndpointSelectorBar";
+import { useWebSocket } from "@/hooks/useWebSocket";
+import { useAuth } from "@/context/AuthContext";
+import { useSelectedEndpoint } from "@/context/EndpointContext";
+import { isFirebaseConfigured } from "@/lib/firebase";
+import {
+  AuditLogRecord,
+  FirewallPolicyAck,
+  subscribePolicyAcks,
+  subscribeUserAuditLogs,
+  subscribeEndpointTelemetry,
+  TelemetrySampleRecord,
+} from "@/lib/sentinelFirebaseRepo";
 
 const ForensicsPage = () => {
-    const [logs, setLogs] = useState<LogEntry[]>([]);
-    const [filterLevel, setFilterLevel] = useState("all");
-    const [filterType, setFilterType] = useState("all");
-    const [loading, setLoading] = useState(false);
+  const { logs: wsLogs } = useWebSocket();
+  const { user } = useAuth();
+  const { selectedEndpoint } = useSelectedEndpoint();
 
-    const fetchLogs = async () => {
-        setLoading(true);
-        try {
-            let url = `${API_URL}/logs?limit=200`;
-            if (filterLevel !== "all") url += `&level=${filterLevel}`;
-            if (filterType !== "all") url += `&type=${filterType}`;
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [telemetrySamples, setTelemetrySamples] = useState<TelemetrySampleRecord[]>([]);
+  const [policyAcks, setPolicyAcks] = useState<FirewallPolicyAck[]>([]);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [severityFilter, setSeverityFilter] = useState("ALL");
 
-            const token = localStorage.getItem("sentinel_token");
-            if (!token) {
-                window.location.href = "/login";
-                return;
-            }
+  useEffect(() => {
+    if (!isFirebaseConfigured || !user?.uid) {
+      setAuditLogs([]);
+      return;
+    }
+    return subscribeUserAuditLogs(user.uid, setAuditLogs);
+  }, [user?.uid]);
 
-            const res = await fetch(url, {
-                headers: { "Authorization": `Bearer ${token}` }
-            });
-
-            if (res.status === 401) {
-                window.location.href = "/login";
-                return;
-            }
-
-            if (!res.ok) throw new Error("Failed to fetch logs");
-
-            const data = await res.json();
-            if (Array.isArray(data)) {
-                setLogs(data);
-            } else {
-                setLogs([]);
-            }
-        } catch (e) {
-            console.error(e);
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    useEffect(() => {
-        fetchLogs();
-    }, [filterLevel, filterType]);
-
-    return (
-        <div className="space-y-6 text-foreground p-6">
-            <div className="flex justify-between items-center mb-6">
-                <div>
-                    <h1 className="text-2xl font-bold flex items-center gap-2">
-                        <Database className="w-8 h-8 text-amber-500" />
-                        Digital Forensics (SIEM)
-                    </h1>
-                    <p className="text-muted-foreground font-mono text-xs">PERSISTENT EVENT STORAGE // SEARCH & ANALYSIS</p>
-                </div>
-                <div className="flex gap-2">
-                    <button onClick={fetchLogs} className="bg-primary/20 hover:bg-primary/30 text-primary px-4 py-2 rounded-lg font-bold border border-primary/30">
-                        Refresh
-                    </button>
-                </div>
-            </div>
-
-            {/* Controls */}
-            <div className="flex gap-4 mb-6">
-                <div className="glass-card px-4 py-2 flex items-center gap-2 border border-white/10 rounded-lg">
-                    <Filter className="w-4 h-4 text-muted-foreground" />
-                    <select
-                        value={filterLevel}
-                        onChange={e => setFilterLevel(e.target.value)}
-                        className="bg-transparent text-sm focus:outline-none"
-                    >
-                        <option value="all">All Levels</option>
-                        <option value="INFO">INFO</option>
-                        <option value="WARNING">WARNING</option>
-                        <option value="CRITICAL">CRITICAL</option>
-                    </select>
-                </div>
-
-                <div className="glass-card px-4 py-2 flex items-center gap-2 border border-white/10 rounded-lg">
-                    <Search className="w-4 h-4 text-muted-foreground" />
-                    <select
-                        value={filterType}
-                        onChange={e => setFilterType(e.target.value)}
-                        className="bg-transparent text-sm focus:outline-none"
-                    >
-                        <option value="all">All Types</option>
-                        <option value="Config">Config Changes</option>
-                        <option value="Alert">Security Alerts</option>
-                        <option value="Policy Violation">Policy Violations</option>
-                    </select>
-                </div>
-            </div>
-
-            {/* Table */}
-            <div className="glass-card rounded-xl border border-white/10 overflow-hidden">
-                <div className="grid grid-cols-12 gap-4 p-3 bg-white/5 font-mono text-xs font-bold text-muted-foreground border-b border-white/10 uppercase">
-                    <div className="col-span-2">Timestamp</div>
-                    <div className="col-span-1">Level</div>
-                    <div className="col-span-2">Source</div>
-                    <div className="col-span-2">Type</div>
-                    <div className="col-span-5">Message</div>
-                </div>
-
-                <div className="max-h-[600px] overflow-y-auto">
-                    {logs.map((log) => (
-                        <div key={log.id} className="grid grid-cols-12 gap-4 p-3 border-b border-white/5 hover:bg-white/5 transition-colors font-mono text-xs items-center">
-                            <div className="col-span-2 opacity-70">{new Date(log.timestamp).toLocaleString()}</div>
-                            <div className="col-span-1">
-                                <span className={cn(
-                                    "px-1.5 py-0.5 rounded font-bold",
-                                    log.level === "CRITICAL" ? "bg-red-500/20 text-red-500" :
-                                        log.level === "WARNING" ? "bg-orange-500/20 text-orange-400" :
-                                            "bg-blue-500/20 text-blue-400"
-                                )}>
-                                    {log.level}
-                                </span>
-                            </div>
-                            <div className="col-span-2 text-cyan-400">{log.source}</div>
-                            <div className="col-span-2 opacity-70">{log.type}</div>
-                            <div className="col-span-5 truncate text-white/90" title={log.message}>{log.message}</div>
-                        </div>
-                    ))}
-                    {logs.length === 0 && !loading && (
-                        <div className="p-8 text-center text-muted-foreground">No logs found in archive.</div>
-                    )}
-                </div>
-            </div>
-        </div>
+  useEffect(() => {
+    if (!isFirebaseConfigured || !user?.uid || !selectedEndpoint) {
+      setTelemetrySamples([]);
+      setPolicyAcks([]);
+      return;
+    }
+    const unsubTel = subscribeEndpointTelemetry(
+      user.uid,
+      selectedEndpoint.endpointId,
+      setTelemetrySamples
     );
+    const unsubAck = subscribePolicyAcks(user.uid, selectedEndpoint.endpointId, setPolicyAcks);
+    return () => {
+      unsubTel();
+      unsubAck();
+    };
+  }, [user?.uid, selectedEndpoint]);
+
+  const combinedRows = useMemo(() => {
+    if (isFirebaseConfigured) {
+      if (!selectedEndpoint) return [];
+
+      const rows: {
+        id: string;
+        sortMs: number;
+        timestamp: string;
+        level: string;
+        source: string;
+        ip: string;
+        message: string;
+      }[] = [];
+
+      auditLogs
+        .filter((a) => !a.targetEndpointId || a.targetEndpointId === selectedEndpoint.endpointId)
+        .forEach((a) => {
+          rows.push({
+            id: `aud-${a.id}`,
+            sortMs: a.createdAt.getTime(),
+            timestamp: a.createdAt.toLocaleString(),
+            level: a.action.includes("block") || a.action.includes("isolate") ? "WARNING" : "INFO",
+            source: a.targetEndpointId ? selectedEndpoint.hostname : "Console",
+            ip: a.targetIp || "—",
+            message: `${a.action}${a.reason ? ` — ${a.reason}` : ""}`,
+          });
+        });
+
+      policyAcks.forEach((ack) => {
+        rows.push({
+          id: `ack-${ack.id}`,
+          sortMs: ack.acknowledgedAt.getTime(),
+          timestamp: ack.acknowledgedAt.toLocaleString(),
+          level: ack.state === "applied" ? "INFO" : ack.state === "failed" ? "ERROR" : "WARNING",
+          source: `${selectedEndpoint.hostname} ACK`,
+          ip: "—",
+          message: `[${ack.state.toUpperCase()}] ${ack.policyId}: ${ack.message}`,
+        });
+      });
+
+      telemetrySamples.forEach((sample) => {
+        rows.push({
+          id: `tel-${sample.id}`,
+          sortMs: sample.capturedAt.getTime(),
+          timestamp: sample.capturedAt.toLocaleString(),
+          level: "INFO",
+          source: `${selectedEndpoint.hostname} Snapshot`,
+          ip: "—",
+          message: `Historical sample — CPU ${sample.cpuPercent.toFixed(1)}%, RAM ${sample.memoryPercent.toFixed(1)}%${sample.diskPercent !== undefined ? `, Disk ${sample.diskPercent.toFixed(1)}%` : ""}`,
+        });
+      });
+
+      return rows.sort((a, b) => b.sortMs - a.sortMs);
+    }
+
+    return wsLogs.map((l) => ({
+      id: l.id,
+      sortMs: 0,
+      timestamp: l.timestamp,
+      level: l.level.toUpperCase(),
+      source: l.source,
+      ip: l.ip || "—",
+      message: l.message,
+    }));
+  }, [auditLogs, policyAcks, telemetrySamples, selectedEndpoint, wsLogs]);
+
+  const filteredLogs = useMemo(() => {
+    return combinedRows.filter((row) => {
+      const matchesSearch =
+        row.message.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        row.ip.includes(searchTerm) ||
+        row.source.toLowerCase().includes(searchTerm.toLowerCase());
+
+      const matchesSeverity =
+        severityFilter === "ALL" || row.level === severityFilter;
+
+      return matchesSearch && matchesSeverity;
+    });
+  }, [combinedRows, searchTerm, severityFilter]);
+
+  const exportCSV = () => {
+    if (filteredLogs.length === 0) return;
+    const headers = "ID,Timestamp,Level,Source,IP,Message\n";
+    const rows = filteredLogs
+      .map(
+        (l) =>
+          `"${l.id}","${l.timestamp}","${l.level}","${l.source}","${l.ip}","${l.message.replace(/"/g, '""')}"`
+      )
+      .join("\n");
+    const blob = new Blob([headers + rows], { type: "text/csv" });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `sentinel_forensics_${selectedEndpoint?.hostname || "host"}_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    window.URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap justify-between items-center gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
+            <ScrollText className="w-6 h-6 text-primary" />
+            Forensics &amp; Audit History {selectedEndpoint ? `— ${selectedEndpoint.hostname}` : ""}
+          </h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            {isFirebaseConfigured
+              ? `Audit trail, policy execution ACKs, and historical snapshots scoped to ${selectedEndpoint?.hostname || "selected endpoint"}`
+              : "Session log search and export"}
+          </p>
+        </div>
+
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={exportCSV}
+          disabled={filteredLogs.length === 0}
+          className="gap-2"
+        >
+          <Download className="w-4 h-4" />
+          Export CSV
+        </Button>
+      </div>
+
+      <EndpointSelectorBar contextLabel="Forensics" />
+
+      <div className="glass-card p-4 rounded-xl flex flex-wrap gap-3 items-center border border-border/60">
+        <div className="relative flex-1 min-w-[220px]">
+          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            placeholder="Filter audit, ack, and snapshot records..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="pl-9"
+          />
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {["ALL", "INFO", "WARNING", "ERROR", "CRITICAL"].map((sev) => (
+            <Button
+              key={sev}
+              size="sm"
+              variant={severityFilter === sev ? "default" : "outline"}
+              onClick={() => setSeverityFilter(sev)}
+              className="text-xs font-mono"
+            >
+              {sev}
+            </Button>
+          ))}
+        </div>
+      </div>
+
+      {filteredLogs.length === 0 ? (
+        <div className="glass-card rounded-xl p-10 text-center border border-border/60 space-y-2">
+          <DatabaseZap className="w-10 h-10 text-muted-foreground mx-auto opacity-50" />
+          <h2 className="text-base font-semibold text-foreground">
+            {isFirebaseConfigured ? "No Forensic Records for This Endpoint" : "Historical SIEM Archive Not Connected"}
+          </h2>
+          <p className="text-sm text-muted-foreground max-w-lg mx-auto">
+            {isFirebaseConfigured
+              ? `Actions, policy acknowledgements, and historical snapshots for ${selectedEndpoint?.hostname || "this endpoint"} will appear here.`
+              : "Legacy local FastAPI archive (/logs) is disabled in hosted builds."}
+          </p>
+        </div>
+      ) : (
+        <div className="glass-card rounded-xl overflow-hidden border border-border/60">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left font-mono text-xs">
+              <thead className="bg-muted/40 text-muted-foreground uppercase border-b border-border/60">
+                <tr>
+                  <th className="p-3">Time</th>
+                  <th className="p-3">Level</th>
+                  <th className="p-3">Source</th>
+                  <th className="p-3">IP</th>
+                  <th className="p-3">Message</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/40">
+                {filteredLogs.map((log) => (
+                  <tr key={log.id} className="hover:bg-accent/30 transition-colors">
+                    <td className="p-3 text-muted-foreground whitespace-nowrap">{log.timestamp}</td>
+                    <td className="p-3 font-bold uppercase">{log.level}</td>
+                    <td className="p-3 text-primary">{log.source}</td>
+                    <td className="p-3 text-muted-foreground">{log.ip}</td>
+                    <td className="p-3 text-foreground">{log.message}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 };
 
 export default ForensicsPage;
