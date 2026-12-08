@@ -783,7 +783,7 @@ public sealed class FirebaseClient : IDisposable
         long droppedCount = 0)
     {
         var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/packetStream/latest";
-        var packetVals = packets.TakeLast(65).Select(p => new
+        var packetVals = packets.TakeLast(45).Select(p => new
         {
             mapValue = new
             {

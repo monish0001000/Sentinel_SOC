@@ -209,7 +209,7 @@ const TrafficPage = () => {
     if (!selectedEndpoint?.activeConnections?.length) return [];
     return selectedEndpoint.activeConnections.map((c, idx) => ({
       packetNo: idx + 1,
-      capturedAt: selectedEndpoint.lastSeenAt,
+      capturedAt: selectedEndpoint.lastSeenAt instanceof Date ? selectedEndpoint.lastSeenAt : new Date(),
       srcIp: c.localAddress,
       dstIp: c.remoteAddress,
       srcPort: c.localPort,

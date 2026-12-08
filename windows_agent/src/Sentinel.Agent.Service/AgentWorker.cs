@@ -239,7 +239,7 @@ public sealed class AgentWorker : BackgroundService
 
                         try
                         {
-                            var pkts = packetCapture.GetRecentPackets(65);
+                            var pkts = packetCapture.GetRecentPackets(45);
                             await firebase.UploadPacketStreamAsync(
                                 identity,
                                 idToken,
@@ -252,7 +252,7 @@ public sealed class AgentWorker : BackgroundService
                         }
                         catch (Exception pktEx)
                         {
-                            _logger.LogDebug(pktEx, "Non-fatal packet stream upload warning.");
+                            _logger.LogWarning(pktEx, "Non-fatal packet stream upload warning.");
                         }
 
                         // 3. Poll & evaluate Sentinel NEX Managed Environment deployments

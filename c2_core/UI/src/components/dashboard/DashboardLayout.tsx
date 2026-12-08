@@ -1,15 +1,17 @@
 import { useState } from "react";
-import { Outlet } from "react-router-dom";
+import { Outlet, useLocation } from "react-router-dom";
 import { ShieldAlert, LogOut } from "lucide-react";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 import { SystemStatusBanner } from "./SystemStatusBanner";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { EndpointProvider } from "@/context/EndpointContext";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 
 const DashboardLayout = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const location = useLocation();
   const { isIdleWarning, remainingIdleSeconds, extendSession, logout } = useAuth();
 
   return (
@@ -45,7 +47,9 @@ const DashboardLayout = () => {
           )}
 
           <main className="flex-1 p-4 md:p-6 overflow-x-hidden overflow-y-auto">
-            <Outlet />
+            <ErrorBoundary resetKey={location.pathname} fallbackTitle="Dashboard View Error">
+              <Outlet />
+            </ErrorBoundary>
           </main>
         </div>
       </div>

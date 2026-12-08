@@ -66,16 +66,50 @@ public sealed class PacketCaptureCollector : IDisposable
 
     private async Task CaptureLoopAsync(CancellationToken ct)
     {
-        var (nicName, localIp) = ResolvePrimaryIpv4Interface();
-        InterfaceName = nicName;
-        LocalIpAddress = localIp?.ToString() ?? string.Empty;
-
-        if (localIp == null)
+        while (!ct.IsCancellationRequested)
         {
-            CaptureMode = "no_active_ipv4_interface";
-            return;
-        }
+            var targets = ResolveActiveIpv4Interfaces();
+            if (targets.Count == 0)
+            {
+                CaptureMode = "no_active_ipv4_interface";
+                InterfaceName = string.Empty;
+                LocalIpAddress = string.Empty;
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                continue;
+            }
 
+            InterfaceName = string.Join(", ", targets.Select(t => t.Name).Distinct(StringComparer.OrdinalIgnoreCase));
+            LocalIpAddress = targets[0].Ip.ToString();
+
+            var nicTasks = targets
+                .Select(t => CaptureOnInterfaceAsync(t.Name, t.Ip, ct))
+                .ToList();
+
+            await Task.WhenAll(nicTasks);
+
+            if (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        }
+    }
+
+    private async Task CaptureOnInterfaceAsync(string nicName, IPAddress localIp, CancellationToken ct)
+    {
         Socket? raw = null;
         try
         {
@@ -84,7 +118,7 @@ public sealed class PacketCaptureCollector : IDisposable
             raw.IOControl(SioRcvAll, BitConverter.GetBytes(1), BitConverter.GetBytes(0));
             raw.ReceiveBufferSize = 1024 * 1024;
             CaptureMode = "raw_socket_active";
-            _logger?.LogInformation("Raw packet capture active on {Nic} ({Ip})", InterfaceName, LocalIpAddress);
+            _logger?.LogInformation("Raw packet capture active on {Nic} ({Ip})", nicName, localIp);
 
             var buffer = new byte[65535];
             while (!ct.IsCancellationRequested)
@@ -108,7 +142,7 @@ public sealed class PacketCaptureCollector : IDisposable
                 Buffer.BlockCopy(buffer, 0, ipBytes, 0, len);
 
                 var pktNo = Interlocked.Increment(ref _packetCounter);
-                var decoded = DecodeIpv4Packet(ipBytes, pktNo, DateTimeOffset.UtcNow, InterfaceName);
+                var decoded = DecodeIpv4Packet(ipBytes, pktNo, DateTimeOffset.UtcNow, nicName);
                 if (decoded != null)
                 {
                     EnrichWithAttribution(decoded);
@@ -122,8 +156,11 @@ public sealed class PacketCaptureCollector : IDisposable
         }
         catch (Exception ex)
         {
-            CaptureMode = $"unavailable: {ex.Message}";
-            _logger?.LogWarning(ex, "Raw socket capture unavailable; falling back to socket attribution.");
+            if (CaptureMode == "initializing")
+            {
+                CaptureMode = $"unavailable: {ex.Message}";
+            }
+            _logger?.LogWarning(ex, "Raw socket capture interrupted on {Nic} ({Ip}); will retry.", nicName, localIp);
         }
         finally
         {
@@ -464,8 +501,10 @@ public sealed class PacketCaptureCollector : IDisposable
         return (string.Empty, ver);
     }
 
-    private static (string Name, IPAddress? Ip) ResolvePrimaryIpv4Interface()
+    private static List<(string Name, IPAddress Ip)> ResolveActiveIpv4Interfaces()
     {
+        var withGateway = new List<(string Name, IPAddress Ip)>();
+        var others = new List<(string Name, IPAddress Ip)>();
         try
         {
             foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
@@ -473,14 +512,22 @@ public sealed class PacketCaptureCollector : IDisposable
                 if (ni.OperationalStatus != OperationalStatus.Up) continue;
                 if (ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
                 var props = ni.GetIPProperties();
-                if (props.GatewayAddresses.Count == 0) continue;
                 var v4 = props.UnicastAddresses
                     .FirstOrDefault(u => u.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(u.Address));
-                if (v4 != null) return (ni.Name, v4.Address);
+                if (v4 == null) continue;
+
+                if (props.GatewayAddresses.Count > 0)
+                {
+                    withGateway.Add((ni.Name, v4.Address));
+                }
+                else
+                {
+                    others.Add((ni.Name, v4.Address));
+                }
             }
         }
         catch { /* ignore */ }
-        return (string.Empty, null);
+        return withGateway.Concat(others).Take(4).ToList();
     }
 
     public void Dispose()

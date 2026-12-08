@@ -351,7 +351,7 @@ const EndpointManagerPage = () => {
                   variant="outline"
                   onClick={() => navigate(`/dashboard/endpoints/${ep.endpointId}`)}
                 >
-                  {ep.hostname} ({ep.computedStatus.toUpperCase()})
+                  {ep.hostname || ep.endpointId} ({(ep.computedStatus || "offline").toUpperCase()})
                 </Button>
               ))}
             </div>
@@ -362,7 +362,7 @@ const EndpointManagerPage = () => {
   }
 
   const badge = STATUS_BADGE[endpoint.computedStatus] || STATUS_BADGE.offline;
-  const isAndroid = endpoint.osVersion.toLowerCase().includes("android");
+  const isAndroid = (endpoint.osVersion || "").toLowerCase().includes("android");
   const s = endpoint.deviceSensors;
   const conns = endpoint.activeConnections || [];
   const hasTelegramConfigured = Boolean(
@@ -445,7 +445,7 @@ const EndpointManagerPage = () => {
                 ID: {endpoint.endpointId} · OS: {endpoint.osVersion} {endpoint.osBuild ? `(${endpoint.osBuild})` : ""} · Agent v{endpoint.agentVersion}
               </p>
               <p className="text-xs text-muted-foreground">
-                Last Seen: {endpoint.lastSeenAt ? endpoint.lastSeenAt.toLocaleString() : "Never"} · Uptime:{" "}
+                Last Seen: {endpoint.lastSeenAt instanceof Date && !Number.isNaN(endpoint.lastSeenAt.getTime()) ? endpoint.lastSeenAt.toLocaleString() : "Never"} · Uptime:{" "}
                 {formatUptime(endpoint.uptimeSeconds)} · Queue Pending: {endpoint.pendingQueueCount ?? 0}
               </p>
             </div>
@@ -602,7 +602,7 @@ const EndpointManagerPage = () => {
               <Cpu className="w-3.5 h-3.5 text-primary" /> CPU Load
             </p>
             <p className="text-xl font-bold mt-1">
-              {endpoint.latestMetrics ? `${endpoint.latestMetrics.cpuPercent.toFixed(1)}%` : "—"}
+              {endpoint.latestMetrics ? `${Number(endpoint.latestMetrics.cpuPercent ?? 0).toFixed(1)}%` : "—"}
             </p>
             <p className="text-[11px] text-muted-foreground">
               {endpoint.latestMetrics?.processCount ?? 0} processes
@@ -613,7 +613,7 @@ const EndpointManagerPage = () => {
               <Activity className="w-3.5 h-3.5 text-primary" /> Memory Usage
             </p>
             <p className="text-xl font-bold mt-1">
-              {endpoint.latestMetrics ? `${endpoint.latestMetrics.memoryPercent.toFixed(1)}%` : "—"}
+              {endpoint.latestMetrics ? `${Number(endpoint.latestMetrics.memoryPercent ?? 0).toFixed(1)}%` : "—"}
             </p>
             <p className="text-[11px] text-muted-foreground">
               {endpoint.latestMetrics
@@ -626,7 +626,7 @@ const EndpointManagerPage = () => {
               <HardDrive className="w-3.5 h-3.5 text-warning" /> Disk Usage
             </p>
             <p className="text-xl font-bold mt-1">
-              {endpoint.latestMetrics ? `${endpoint.latestMetrics.diskPercent.toFixed(1)}%` : "—"}
+              {endpoint.latestMetrics ? `${Number(endpoint.latestMetrics.diskPercent ?? 0).toFixed(1)}%` : "—"}
             </p>
             <p className="text-[11px] text-muted-foreground">
               {endpoint.latestMetrics
@@ -641,8 +641,8 @@ const EndpointManagerPage = () => {
             <p className="text-xl font-bold mt-1">{conns.length} sockets</p>
             <p className="text-[11px] text-muted-foreground">
               {endpoint.latestMetrics
-                ? `TX ${Math.round(endpoint.latestMetrics.networkTxBytesPerSec / 1024)} KB/s · RX ${Math.round(
-                    endpoint.latestMetrics.networkRxBytesPerSec / 1024
+                ? `TX ${Math.round(Number(endpoint.latestMetrics.networkTxBytesPerSec ?? 0) / 1024)} KB/s · RX ${Math.round(
+                    Number(endpoint.latestMetrics.networkRxBytesPerSec ?? 0) / 1024
                   )} KB/s`
                 : "No throughput yet"}
             </p>
@@ -934,8 +934,12 @@ const EndpointManagerPage = () => {
               {alerts.map((al) => (
                 <div key={al.id} className="p-3 rounded-lg bg-muted/40 border border-border/60 text-xs space-y-1.5">
                   <div className="flex items-center justify-between gap-2 font-semibold">
-                    <span>[{al.severity.toUpperCase()}] {al.ruleId}</span>
-                    <span className="text-muted-foreground text-[11px]">{al.eventTime.toLocaleTimeString()}</span>
+                    <span>[{(al.severity || "info").toUpperCase()}] {al.ruleId}</span>
+                    <span className="text-muted-foreground text-[11px]">
+                      {al.eventTime instanceof Date && !Number.isNaN(al.eventTime.getTime())
+                        ? al.eventTime.toLocaleTimeString()
+                        : "—"}
+                    </span>
                   </div>
                   <p className="text-muted-foreground">{al.reason}</p>
                   <div className="flex items-center justify-between gap-2 pt-1">
@@ -983,9 +987,13 @@ const EndpointManagerPage = () => {
                       ) : (
                         <XCircle className="w-3.5 h-3.5 text-warning" />
                       )}
-                      {ack.state.toUpperCase()}
+                      {(ack.state || "pending").toUpperCase()}
                     </span>
-                    <span className="text-muted-foreground text-[11px]">{ack.acknowledgedAt.toLocaleTimeString()}</span>
+                    <span className="text-muted-foreground text-[11px]">
+                      {ack.acknowledgedAt instanceof Date && !Number.isNaN(ack.acknowledgedAt.getTime())
+                        ? ack.acknowledgedAt.toLocaleTimeString()
+                        : "—"}
+                    </span>
                   </div>
                   <p className="text-muted-foreground whitespace-pre-wrap">{ack.message}</p>
                 </div>
@@ -1004,8 +1012,14 @@ const EndpointManagerPage = () => {
             <div className="space-y-1.5 max-h-80 overflow-y-auto text-xs font-mono">
               {[...samples].reverse().map((sm) => (
                 <div key={sm.id} className="p-2 rounded bg-muted/40 border border-border/50 flex justify-between gap-2">
-                  <span className="text-muted-foreground">{sm.capturedAt.toLocaleTimeString()}</span>
-                  <span>CPU {sm.cpuPercent.toFixed(1)}% · RAM {sm.memoryPercent.toFixed(1)}%</span>
+                  <span className="text-muted-foreground">
+                    {sm.capturedAt instanceof Date && !Number.isNaN(sm.capturedAt.getTime())
+                      ? sm.capturedAt.toLocaleTimeString()
+                      : "—"}
+                  </span>
+                  <span>
+                    CPU {Number(sm.cpuPercent ?? 0).toFixed(1)}% · RAM {Number(sm.memoryPercent ?? 0).toFixed(1)}%
+                  </span>
                 </div>
               ))}
             </div>

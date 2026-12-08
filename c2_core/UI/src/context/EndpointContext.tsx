@@ -35,7 +35,7 @@ export const EndpointProvider = ({ children }: { children: ReactNode }) => {
       const sorted = [...list].sort((a, b) => {
         if (a.computedStatus === "online" && b.computedStatus !== "online") return -1;
         if (b.computedStatus === "online" && a.computedStatus !== "online") return 1;
-        return a.hostname.localeCompare(b.hostname);
+        return (a.hostname || "").localeCompare(b.hostname || "");
       });
       setEndpoints(sorted);
     });
