@@ -28,6 +28,8 @@ public sealed class PacketCaptureCollector : IDisposable
     private long _packetCounter;
     private long _droppedByRingLimit;
 
+    public event Action<byte[], DateTimeOffset, string>? OnPacketCaptured;
+
     public string CaptureMode { get; private set; } = "initializing";
     public string InterfaceName { get; private set; } = string.Empty;
     public string LocalIpAddress { get; private set; } = string.Empty;
@@ -142,10 +144,19 @@ public sealed class PacketCaptureCollector : IDisposable
                 Buffer.BlockCopy(buffer, 0, ipBytes, 0, len);
 
                 var pktNo = Interlocked.Increment(ref _packetCounter);
-                var decoded = DecodeIpv4Packet(ipBytes, pktNo, DateTimeOffset.UtcNow, nicName);
+                var ts = DateTimeOffset.UtcNow;
+                var decoded = DecodeIpv4Packet(ipBytes, pktNo, ts, nicName);
                 if (decoded != null)
                 {
                     EnrichWithAttribution(decoded);
+                    try
+                    {
+                        OnPacketCaptured?.Invoke(ipBytes, ts, nicName);
+                    }
+                    catch
+                    {
+                        // Never let sink subscriber break raw socket capture
+                    }
                     _ring.Enqueue(decoded);
                     while (_ring.Count > 160 && _ring.TryDequeue(out _))
                     {
@@ -197,13 +208,11 @@ public sealed class PacketCaptureCollector : IDisposable
             InterfaceName = interfaceName
         };
 
-        // Prepend 14-byte Ethernet II header (type 0x0800 IPv4) for valid PCAPNG/Wireshark frames
-        var capPayloadLen = Math.Min(effectiveLen, 1500);
-        var ethFrame = new byte[14 + capPayloadLen];
-        ethFrame[12] = 0x08;
-        ethFrame[13] = 0x00;
-        Buffer.BlockCopy(ipBytes, 0, ethFrame, 14, capPayloadLen);
-        record.RawFrameBase64 = Convert.ToBase64String(ethFrame);
+        // Store exact captured IPv4 packet bytes (LINKTYPE_IPV4 = 228) without fabricating Ethernet MAC headers
+        var capPayloadLen = Math.Min(effectiveLen, 65535);
+        var rawIpv4 = new byte[capPayloadLen];
+        Buffer.BlockCopy(ipBytes, 0, rawIpv4, 0, capPayloadLen);
+        record.RawFrameBase64 = Convert.ToBase64String(rawIpv4);
 
         if (protoNum == 6 && effectiveLen >= ihl + 20) // TCP
         {
@@ -503,7 +512,8 @@ public sealed class PacketCaptureCollector : IDisposable
 
     private static List<(string Name, IPAddress Ip)> ResolveActiveIpv4Interfaces()
     {
-        var withGateway = new List<(string Name, IPAddress Ip)>();
+        var physicalWithGateway = new List<(string Name, IPAddress Ip)>();
+        var virtualWithGateway = new List<(string Name, IPAddress Ip)>();
         var others = new List<(string Name, IPAddress Ip)>();
         try
         {
@@ -512,22 +522,38 @@ public sealed class PacketCaptureCollector : IDisposable
                 if (ni.OperationalStatus != OperationalStatus.Up) continue;
                 if (ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
                 var props = ni.GetIPProperties();
-                var v4 = props.UnicastAddresses
-                    .FirstOrDefault(u => u.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(u.Address));
+                var v4 = props.UnicastAddresses.FirstOrDefault(u =>
+                {
+                    if (u.Address.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(u.Address))
+                        return false;
+                    var b = u.Address.GetAddressBytes();
+                    // Skip APIPA 169.254.x.x unrouted link-local addresses
+                    return !(b[0] == 169 && b[1] == 254);
+                });
                 if (v4 == null) continue;
 
-                if (props.GatewayAddresses.Count > 0)
+                bool isVirtual =
+                    ni.Name.Contains("vEthernet", StringComparison.OrdinalIgnoreCase) ||
+                    ni.Description.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
+                    ni.Description.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase) ||
+                    ni.Description.Contains("VMware", StringComparison.OrdinalIgnoreCase);
+
+                if (props.GatewayAddresses.Count > 0 && !isVirtual)
                 {
-                    withGateway.Add((ni.Name, v4.Address));
+                    physicalWithGateway.Add((ni.Name, v4.Address));
                 }
-                else
+                else if (props.GatewayAddresses.Count > 0)
+                {
+                    virtualWithGateway.Add((ni.Name, v4.Address));
+                }
+                else if (!isVirtual)
                 {
                     others.Add((ni.Name, v4.Address));
                 }
             }
         }
         catch { /* ignore */ }
-        return withGateway.Concat(others).Take(4).ToList();
+        return physicalWithGateway.Concat(virtualWithGateway).Concat(others).Take(4).ToList();
     }
 
     public void Dispose()

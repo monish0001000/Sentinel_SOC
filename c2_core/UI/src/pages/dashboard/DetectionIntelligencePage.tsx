@@ -229,7 +229,7 @@ const DetectionIntelligencePage = () => {
       setAuditLogs([]);
       return;
     }
-    return subscribeUserAuditLogs(user.uid, setAuditLogs, 80);
+    return subscribeUserAuditLogs(user.uid, setAuditLogs);
   }, [user?.uid]);
 
   const vulns = useMemo(() => correlateSoftwareVulnerabilities(installedApps), [installedApps]);

@@ -35,7 +35,7 @@ const EmptyChartState = ({ label }: { label: string }) => (
 const AnalyticsPage = () => {
   const { chartData, topIPs, threatTypes, targetedPorts, connectionStatus } = useWebSocket();
   const { user } = useAuth();
-  const { selectedEndpointId } = useSelectedEndpoint();
+  const { endpoints, selectedEndpointId, selectedEndpoint } = useSelectedEndpoint();
   const [samples, setSamples] = useState<TelemetrySampleRecord[]>([]);
 
   useEffect(() => {
@@ -88,7 +88,7 @@ const AnalyticsPage = () => {
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-lg font-semibold text-foreground">
               {telemetrySeries.length > 0
-                ? `Endpoint CPU & RAM (${endpoints[0]?.hostname || "Primary"})`
+                ? `Endpoint CPU & RAM (${selectedEndpoint?.hostname || endpoints[0]?.hostname || "Primary"})`
                 : "Threat Frequency"}
             </h3>
             <div

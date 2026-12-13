@@ -62,7 +62,7 @@ public sealed class FileIntegrityMonitor : IDisposable
                     var fsw = new FileSystemWatcher(dir)
                     {
                         IncludeSubdirectories = false,
-                        InternalBufferSize = 64 * 1024, // 64 KB prevents event loss during 100+ file bursts
+                        InternalBufferSize = 128 * 1024, // 128 KB prevents event loss during concurrent bursts & disk I/O
                         NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.Security
                     };
                     fsw.Created += (_, e) => EnqueueRawEvent(e.FullPath, null, "created");

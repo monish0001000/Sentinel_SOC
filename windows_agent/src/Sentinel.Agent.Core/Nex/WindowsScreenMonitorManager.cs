@@ -287,7 +287,7 @@ public sealed class WindowsScreenMonitorManager : IDisposable
         }
         catch (Exception ex)
         {
-            _logger?.LogDebug(ex, "Live frame upload warning");
+            _logger?.LogWarning(ex, "Live frame upload warning");
         }
     }
 
@@ -338,7 +338,7 @@ public sealed class WindowsScreenMonitorManager : IDisposable
             }
             catch (Exception ex)
             {
-                _logger?.LogDebug(ex, "Failed ingesting screenshot file");
+                _logger?.LogWarning(ex, "Failed ingesting screenshot file");
             }
         }
     }

@@ -81,6 +81,12 @@ public sealed class AgentWorker : BackgroundService
         fimMonitor.StartRealtimeWatchers(config.GetEffectiveFimDirectories());
         var browserAttribution = new BrowserAttributionCollector();
         using var packetCapture = new PacketCaptureCollector(browserAttribution);
+        var quotaGuard = new FirebaseQuotaGuard(_dataDir);
+        using var autoPcapng = new AutoPcapngCaptureManager(_dataDir);
+        packetCapture.OnPacketCaptured += (ipBytes, ts, _) =>
+        {
+            autoPcapng.IngestIpv4Packet(ipBytes, ts, identity.EndpointId, Environment.MachineName, packetCapture.DroppedCount);
+        };
         packetCapture.Start();
 
         var lastHistorical = DateTimeOffset.MinValue;
@@ -239,16 +245,42 @@ public sealed class AgentWorker : BackgroundService
 
                         try
                         {
-                            var pkts = packetCapture.GetRecentPackets(45);
-                            await firebase.UploadPacketStreamAsync(
-                                identity,
-                                idToken,
-                                packetCapture.CaptureMode,
-                                packetCapture.InterfaceName,
-                                pkts,
-                                stoppingToken,
-                                packetCapture.TotalCapturedCount,
-                                packetCapture.DroppedCount);
+                            var remoteAutoCfg = await firebase.FetchAutoCaptureConfigAsync(identity, idToken, stoppingToken);
+                            if (remoteAutoCfg != null) autoPcapng.UpdateConfig(remoteAutoCfg);
+
+                            autoPcapng.RotateIfScheduledOrManual(identity.EndpointId, snapshot.Hostname, packetCapture.DroppedCount);
+                            await autoPcapng.ProcessPendingDeliveriesAsync(firebase, identity, idToken, quotaGuard, stoppingToken);
+                        }
+                        catch (Exception autoEx)
+                        {
+                            _logger.LogWarning(autoEx, "Non-fatal auto-PCAPNG rotation/delivery warning.");
+                        }
+
+                        try
+                        {
+                            if (quotaGuard.CanPerformWrite(FirestoreWritePriority.Optional, out var quotaReason))
+                            {
+                                var pkts = packetCapture.GetRecentPackets(45);
+                                await firebase.UploadPacketStreamAsync(
+                                    identity,
+                                    idToken,
+                                    packetCapture.CaptureMode,
+                                    packetCapture.InterfaceName,
+                                    pkts,
+                                    stoppingToken,
+                                    packetCapture.TotalCapturedCount,
+                                    packetCapture.DroppedCount);
+                                quotaGuard.RecordWriteSuccess(FirestoreWritePriority.Optional);
+                            }
+                            else
+                            {
+                                _logger.LogInformation("Packet metadata stream paused by FirebaseQuotaGuard: {Reason}", quotaReason);
+                            }
+                        }
+                        catch (HttpRequestException httpEx) when (httpEx.Message.Contains("429") || httpEx.Message.Contains("RESOURCE_EXHAUSTED"))
+                        {
+                            quotaGuard.RecordQuotaExceeded(httpEx.Message);
+                            _logger.LogWarning(httpEx, "Firestore quota 429 encountered; circuit breaker opened.");
                         }
                         catch (Exception pktEx)
                         {
@@ -634,8 +666,17 @@ public sealed class AgentWorker : BackgroundService
                 }
                 else if (policy.Action == "start_screen_monitor")
                 {
+                    if (!string.IsNullOrWhiteSpace(policy.TelegramBotToken) && !string.IsNullOrWhiteSpace(policy.TelegramChatId))
+                    {
+                        identity.TelegramBotToken = policy.TelegramBotToken.Trim();
+                        identity.TelegramChatId = policy.TelegramChatId.Trim();
+                        identityStore.Save(identity);
+                    }
                     var (ok, msg) = _screenMonitor != null
-                        ? _screenMonitor.Start(policy.IntervalSeconds, identity.TelegramBotToken, identity.TelegramChatId)
+                        ? _screenMonitor.Start(
+                            policy.IntervalSeconds,
+                            !string.IsNullOrWhiteSpace(policy.TelegramBotToken) ? policy.TelegramBotToken : identity.TelegramBotToken,
+                            !string.IsNullOrWhiteSpace(policy.TelegramChatId) ? policy.TelegramChatId : identity.TelegramChatId)
                         : (false, "Screen monitor not initialized.");
                     ack = new PolicyAck
                     {
@@ -664,6 +705,13 @@ public sealed class AgentWorker : BackgroundService
                 }
                 else if (policy.Action == "capture_screenshot_now")
                 {
+                    if (!string.IsNullOrWhiteSpace(policy.TelegramBotToken) && !string.IsNullOrWhiteSpace(policy.TelegramChatId))
+                    {
+                        identity.TelegramBotToken = policy.TelegramBotToken.Trim();
+                        identity.TelegramChatId = policy.TelegramChatId.Trim();
+                        identityStore.Save(identity);
+                        _screenMonitor?.UpdateTelegramCredentials(identity.TelegramBotToken, identity.TelegramChatId);
+                    }
                     var (ok, msg) = _screenMonitor != null
                         ? _screenMonitor.RequestCaptureNow()
                         : (false, "Screen monitor not initialized.");

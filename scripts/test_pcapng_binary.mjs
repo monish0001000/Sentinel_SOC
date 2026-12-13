@@ -22,7 +22,7 @@ function buildIDB() {
   const buf = Buffer.alloc(32);
   buf.writeUInt32LE(0x00000001, 0);
   buf.writeUInt32LE(32, 4);
-  buf.writeUInt16LE(1, 8); // LINKTYPE_ETHERNET
+  buf.writeUInt16LE(228, 8); // LINKTYPE_IPV4 (raw IPv4 without fabricated MACs)
   buf.writeUInt16LE(0, 10);
   buf.writeUInt32LE(65535, 12);
   buf.writeUInt16LE(9, 16); // if_tsresol
@@ -51,21 +51,20 @@ function buildEPB(frameBytes, timestampMs) {
   return buf;
 }
 
-// Construct a real 54-byte Ethernet+IPv4+TCP SYN frame
-const ethIpTcp = Buffer.alloc(54);
-ethIpTcp.writeUInt16BE(0x0800, 12); // EtherType IPv4
-ethIpTcp[14] = 0x45; // IPv4 IHL=5
-ethIpTcp.writeUInt16BE(40, 16); // IP total len
-ethIpTcp[22] = 64; // TTL
-ethIpTcp[23] = 6; // TCP
-ethIpTcp.set([192, 168, 1, 10], 26);
-ethIpTcp.set([142, 250, 190, 46], 30);
-ethIpTcp.writeUInt16BE(51234, 34);
-ethIpTcp.writeUInt16BE(443, 36);
-ethIpTcp[46] = 0x50;
-ethIpTcp[47] = 0x02; // SYN
+// Construct a real 40-byte IPv4+TCP SYN packet (no fabricated Ethernet header)
+const ipv4Tcp = Buffer.alloc(40);
+ipv4Tcp[0] = 0x45; // IPv4 IHL=5
+ipv4Tcp.writeUInt16BE(40, 2); // IP total len
+ipv4Tcp[8] = 64; // TTL
+ipv4Tcp[9] = 6; // TCP
+ipv4Tcp.set([192, 168, 1, 10], 12);
+ipv4Tcp.set([142, 250, 190, 46], 16);
+ipv4Tcp.writeUInt16BE(51234, 20);
+ipv4Tcp.writeUInt16BE(443, 22);
+ipv4Tcp[32] = 0x50;
+ipv4Tcp[33] = 0x02; // SYN
 
-const pcapng = Buffer.concat([buildSHB(), buildIDB(), buildEPB(ethIpTcp, 1733140000123)]);
+const pcapng = Buffer.concat([buildSHB(), buildIDB(), buildEPB(ipv4Tcp, 1733140000123)]);
 
 // Parse and verify every block header & trailing length
 let offset = 0;
@@ -82,8 +81,8 @@ while (offset < pcapng.length) {
 assert.equal(blocks.length, 3);
 assert.equal(blocks[0].blockType, 0x0a0d0d0a, "Block 0 must be SHB");
 assert.equal(blocks[1].blockType, 0x00000001, "Block 1 must be IDB");
-assert.equal(pcapng.readUInt16LE(blocks[1].offset + 8), 1, "LinkType must be 1 (Ethernet)");
+assert.equal(pcapng.readUInt16LE(blocks[1].offset + 8), 228, "LinkType must be 228 (LINKTYPE_IPV4)");
 assert.equal(blocks[2].blockType, 0x00000006, "Block 2 must be EPB");
-assert.equal(pcapng.readUInt32LE(blocks[2].offset + 20), 54, "Captured length must be 54");
-assert.equal(pcapng.readUInt16BE(blocks[2].offset + 28 + 12), 0x0800, "EtherType must be 0x0800");
-console.log(`[PASS] PCAPNG structural binary check passed (${pcapng.length} bytes, 3 valid blocks: SHB + IDB + EPB).`);
+assert.equal(pcapng.readUInt32LE(blocks[2].offset + 20), 40, "Captured length must be 40");
+assert.equal(pcapng.readUInt8(blocks[2].offset + 28), 0x45, "IPv4 version+IHL must be 0x45");
+console.log(`[PASS] PCAPNG LINKTYPE_IPV4 (228) structural binary check passed (${pcapng.length} bytes, 3 valid blocks: SHB + IDB + EPB).`);

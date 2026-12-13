@@ -735,8 +735,9 @@ export async function createSafeFirewallPolicy(params: {
       captureUnlockPhotos: Boolean(params.captureUnlockPhotos),
       photoCount: params.photoCount ?? (params.captureUnlockPhotos ? 3 : 0),
       intervalSeconds: params.intervalSeconds ?? null,
-      telegramBotToken: params.telegramBotToken?.trim() || null,
-      telegramChatId: params.telegramChatId?.trim() || null,
+      // Never store raw Telegram bot tokens in Firestore policy documents
+      telegramBotToken: null,
+      telegramChatId: null,
       targetPaths: params.targetPaths?.length ? params.targetPaths : null,
       createdAt: serverTimestamp(),
       expiresAt: Timestamp.fromDate(expiresAt),
@@ -788,8 +789,9 @@ export async function dispatchRemoteScreenLock(params: {
     ttlMinutes: 15,
     captureUnlockPhotos: tg?.captureOnUnlock ?? true,
     photoCount: tg?.photoCount ?? 3,
-    telegramBotToken: hasTg ? tg?.botToken?.trim() : undefined,
-    telegramChatId: hasTg ? tg?.chatId?.trim() : undefined,
+    // Never embed botToken in Firestore policy payloads; server-side relay holds secrets
+    telegramBotToken: undefined,
+    telegramChatId: undefined,
   });
   return { policyId, unlockCaptureArmed: armed };
 }
@@ -1487,6 +1489,124 @@ export function subscribeCaptureSessions(
           packetCount: Number(d.packetCount || 0),
           fileSizeBytes: Number(d.fileSizeBytes || 0),
           status: d.status === "interrupted" ? "interrupted" : "completed",
+        };
+      })
+    );
+  });
+}
+
+export interface AutoCaptureConfigRecord {
+  enabled: boolean;
+  segmentMaxMb: number; // 1..25 MB, default 10
+  scheduledExportMinutes: number; // default 15
+  maxLocalStorageMb: number; // default 200
+  relayUrl: string; // Authenticated server-side Telegram relay URL (no secrets!)
+  updatedAt?: Date;
+}
+
+export interface EvidenceExportRecord {
+  id: string;
+  captureId: string;
+  endpointId: string;
+  endpointName: string;
+  segmentSeq: number;
+  startedAt: Date;
+  stoppedAt: Date;
+  durationSec: number;
+  fileSizeBytes: number;
+  packetCount: number;
+  droppedCount: number;
+  protocols: string;
+  sha256: string;
+  deliveryStatus: "Pending" | "Sending" | "Delivered" | "Failed";
+  telegramMessageId?: string;
+  errorMessage?: string;
+  rotationReason: string;
+}
+
+export function subscribeAutoCaptureConfig(
+  ownerUid: string,
+  endpointId: string,
+  onUpdate: (cfg: AutoCaptureConfigRecord) => void
+): Unsubscribe {
+  if (!db || !endpointId) return () => {};
+  const ref = doc(db, "users", ownerUid, "endpoints", endpointId, "autoCaptureConfig", "current");
+  return onSnapshot(ref, (snap) => {
+    if (!snap.exists()) {
+      onUpdate({
+        enabled: true,
+        segmentMaxMb: 10,
+        scheduledExportMinutes: 15,
+        maxLocalStorageMb: 200,
+        relayUrl: "http://127.0.0.1:8787/api/v1/evidence/pcapng",
+      });
+      return;
+    }
+    const d = snap.data();
+    onUpdate({
+      enabled: d.enabled !== false,
+      segmentMaxMb: Math.min(25, Math.max(1, Number(d.segmentMaxMb || 10))),
+      scheduledExportMinutes: Math.min(1440, Math.max(1, Number(d.scheduledExportMinutes || 15))),
+      maxLocalStorageMb: Math.min(2048, Math.max(25, Number(d.maxLocalStorageMb || 200))),
+      relayUrl: String(d.relayUrl || "http://127.0.0.1:8787/api/v1/evidence/pcapng"),
+      updatedAt: d.updatedAt?.toDate ? d.updatedAt.toDate() : undefined,
+    });
+  });
+}
+
+export async function saveAutoCaptureConfig(
+  ownerUid: string,
+  endpointId: string,
+  cfg: AutoCaptureConfigRecord
+): Promise<void> {
+  if (!db || !endpointId) return;
+  const ref = doc(db, "users", ownerUid, "endpoints", endpointId, "autoCaptureConfig", "current");
+  await setDoc(ref, {
+    enabled: Boolean(cfg.enabled),
+    segmentMaxMb: Math.min(25, Math.max(1, Math.round(Number(cfg.segmentMaxMb) || 10))),
+    scheduledExportMinutes: Math.min(1440, Math.max(1, Math.round(Number(cfg.scheduledExportMinutes) || 15))),
+    maxLocalStorageMb: Math.min(2048, Math.max(25, Math.round(Number(cfg.maxLocalStorageMb) || 200))),
+    relayUrl: cfg.relayUrl.trim(),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export function subscribeEvidenceExports(
+  ownerUid: string,
+  endpointId: string,
+  onUpdate: (items: EvidenceExportRecord[]) => void
+): Unsubscribe {
+  if (!db || !endpointId) {
+    onUpdate([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, "users", ownerUid, "endpoints", endpointId, "evidenceExports"),
+    orderBy("stoppedAt", "desc"),
+    limit(25)
+  );
+  return onSnapshot(q, (snap) => {
+    onUpdate(
+      snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: docSnap.id,
+          captureId: String(d.captureId || docSnap.id),
+          endpointId: String(d.endpointId || endpointId),
+          endpointName: String(d.endpointName || ""),
+          segmentSeq: Number(d.segmentSeq || 0),
+          startedAt: d.startedAt?.toDate ? d.startedAt.toDate() : new Date(),
+          stoppedAt: d.stoppedAt?.toDate ? d.stoppedAt.toDate() : new Date(),
+          durationSec: Number(d.durationSec || 0),
+          fileSizeBytes: Number(d.fileSizeBytes || 0),
+          packetCount: Number(d.packetCount || 0),
+          droppedCount: Number(d.droppedCount || 0),
+          protocols: String(d.protocols || "IPv4"),
+          sha256: String(d.sha256 || ""),
+          deliveryStatus: (d.deliveryStatus as EvidenceExportRecord["deliveryStatus"]) || "Pending",
+          telegramMessageId: d.telegramMessageId ? String(d.telegramMessageId) : undefined,
+          errorMessage: d.errorMessage ? String(d.errorMessage) : undefined,
+          rotationReason: String(d.rotationReason || "scheduled"),
         };
       })
     );

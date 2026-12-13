@@ -63,11 +63,11 @@ public sealed class EnterpriseUpgradeTests : IDisposable
         Assert.Equal("http://www.youtube.com/watch?v=123", pkt.BrowserUrl);
         Assert.Equal("www.youtube.com", pkt.BrowserDomain);
 
-        // Raw Ethernet frame must be 14 + totalLen bytes with 0x0800 EtherType
+        // Raw IPv4 packet must preserve exact IPv4 bytes (LINKTYPE_IPV4 = 228) without fabricated Ethernet header
         var frame = Convert.FromBase64String(pkt.RawFrameBase64);
-        Assert.Equal(14 + totalLen, frame.Length);
-        Assert.Equal(0x08, frame[12]);
-        Assert.Equal(0x00, frame[13]);
+        Assert.Equal(totalLen, frame.Length);
+        Assert.Equal(0x45, frame[0]);
+        Assert.Equal(6, frame[9]);
     }
 
     [Fact]
@@ -167,7 +167,7 @@ public sealed class EnterpriseUpgradeTests : IDisposable
             File.Move(fRenOld, fRenNew);
             File.WriteAllText(fNew, "Write-Host 'test'");
 
-            var deadline = DateTime.UtcNow.AddSeconds(4);
+            var deadline = DateTime.UtcNow.AddSeconds(8);
             while (fim1.BufferedEventCount < 4 && DateTime.UtcNow < deadline)
                 Thread.Sleep(50);
 

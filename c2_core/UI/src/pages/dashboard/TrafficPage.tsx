@@ -18,18 +18,29 @@ import {
   X,
   HardDrive,
   Search,
+  ShieldCheck,
+  Send,
+  CheckCircle2,
+  AlertTriangle,
+  Clock,
+  Lock,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useSelectedEndpoint } from "@/context/EndpointContext";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import {
+  AutoCaptureConfigRecord,
   CapturedPacketRecord,
   CaptureSessionMetadataRecord,
   createSafeFirewallPolicy,
+  EvidenceExportRecord,
   PacketStreamSnapshot,
+  saveAutoCaptureConfig,
   saveCaptureSessionMetadata,
+  subscribeAutoCaptureConfig,
   subscribeCaptureSessions,
   subscribeEndpointPacketStream,
+  subscribeEvidenceExports,
 } from "@/lib/sentinelFirebaseRepo";
 import {
   appendPacketsToIndexedDb,
@@ -128,6 +139,19 @@ const TrafficPage = () => {
   const [streamSnap, setStreamSnap] = useState<PacketStreamSnapshot | null>(null);
   const [packetHistory, setPacketHistory] = useState<CapturedPacketRecord[]>([]);
   const [sessions, setSessions] = useState<CaptureSessionMetadataRecord[]>([]);
+  const [autoCfg, setAutoCfg] = useState<AutoCaptureConfigRecord>({
+    enabled: true,
+    segmentMaxMb: 10,
+    scheduledExportMinutes: 15,
+    maxLocalStorageMb: 200,
+    relayUrl: "http://127.0.0.1:8787/api/v1/evidence/pcapng",
+  });
+  const [savingAutoCfg, setSavingAutoCfg] = useState(false);
+  const [evidenceExports, setEvidenceExports] = useState<EvidenceExportRecord[]>([]);
+  const [relayStatus, setRelayStatus] = useState<{ reachable: boolean; configured: boolean; chatIdMasked?: string }>({
+    reachable: false,
+    configured: false,
+  });
   const [selectedPacket, setSelectedPacket] = useState<CapturedPacketRecord | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [followStreamPkt, setFollowStreamPkt] = useState<CapturedPacketRecord | null>(null);
@@ -197,11 +221,46 @@ const TrafficPage = () => {
       });
     });
     const u2 = subscribeCaptureSessions(ownerUid, endpointId, setSessions);
+    const u3 = subscribeAutoCaptureConfig(ownerUid, endpointId, setAutoCfg);
+    const u4 = subscribeEvidenceExports(ownerUid, endpointId, setEvidenceExports);
     return () => {
       u1();
       u2();
+      u3();
+      u4();
     };
   }, [ownerUid, endpointId]);
+
+  useEffect(() => {
+    const rawUrl = autoCfg.relayUrl?.trim();
+    if (!rawUrl) {
+      setRelayStatus({ reachable: false, configured: false });
+      return;
+    }
+    let cancelled = false;
+    try {
+      const origin = new URL(rawUrl).origin;
+      fetch(`${origin}/api/v1/telegram/status`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!cancelled && d) {
+            setRelayStatus({
+              reachable: true,
+              configured: Boolean(d.configured),
+              chatIdMasked: d.chatIdMasked || "",
+            });
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setRelayStatus({ reachable: false, configured: false });
+        });
+    } catch {
+      setRelayStatus({ reachable: false, configured: false });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [autoCfg.relayUrl]);
 
   // Fallback synthesized view ONLY from real activeConnections if packetStream hasn't arrived yet
   const effectivePackets: CapturedPacketRecord[] = useMemo(() => {
@@ -407,8 +466,9 @@ const TrafficPage = () => {
     if (!selectedEndpoint || !user?.uid || !ip) return;
     setBlockingIp(true);
     try {
-      await createSafeFirewallPolicy(user.uid, {
-        targetEndpointId: selectedEndpoint.endpointId,
+      await createSafeFirewallPolicy({
+        ownerUid: user.uid,
+        endpointId: selectedEndpoint.endpointId,
         action: "block_ip",
         targetIp: ip,
         direction: "Outbound",
@@ -717,10 +777,11 @@ const TrafficPage = () => {
             {[
               {
                 id: "frame",
-                title: `Frame ${selectedPacket.packetNo}: ${selectedPacket.lengthBytes} bytes on ${selectedPacket.interfaceName || "interface"}`,
+                title: `Link Layer: Raw IPv4 (LINKTYPE_IPV4 = 228) · Frame ${selectedPacket.packetNo}: ${selectedPacket.lengthBytes} bytes`,
                 rows: [
-                  ["Timestamp", selectedPacket.capturedAt.toISOString()],
+                  ["Timestamp", selectedPacket.capturedAt instanceof Date ? selectedPacket.capturedAt.toISOString() : "—"],
                   ["Interface", selectedPacket.interfaceName || "Unknown"],
+                  ["Link Type", "Raw IPv4 (LINKTYPE_IPV4 / 228 — no fabricated MAC headers)"],
                   ["Length", `${selectedPacket.lengthBytes} bytes`],
                 ],
               },
@@ -812,6 +873,173 @@ const TrafficPage = () => {
       </div>
 
       {/* Capture Sessions Metadata History */}
+      {/* Automated PCAPNG Capture, Quota Protection & Server-Side Telegram Delivery */}
+      <div className="glass-card rounded-xl border border-border/60 p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-primary" />
+              Automated PCAPNG Capture &amp; Server-Side Telegram Delivery
+            </h2>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              {(selectedEndpoint?.osVersion || "").toLowerCase().includes("android")
+                ? "Android Endpoint: App/socket-level network telemetry only (non-root Android does not provide raw PCAPNG capture)."
+                : "Windows Endpoint: Raw IPv4 capture (LINKTYPE_IPV4 / 228), DPAPI-encrypted local queue, SHA-256 verification, <= 25 MB rotation. Raw packets are NEVER stored in Firestore."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+            <span className="px-2.5 py-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 flex items-center gap-1">
+              <Lock className="w-3 h-3" />
+              Firebase Quota Guard: Active (Metadata Only)
+            </span>
+            <span
+              className={cn(
+                "px-2.5 py-1 rounded-full border flex items-center gap-1",
+                relayStatus.reachable && relayStatus.configured
+                  ? "border-primary/40 bg-primary/10 text-primary"
+                  : "border-amber-500/40 bg-amber-500/10 text-amber-400"
+              )}
+            >
+              <Send className="w-3 h-3" />
+              {relayStatus.reachable
+                ? relayStatus.configured
+                  ? `Relay Ready (${relayStatus.chatIdMasked || "Chat Configured"})`
+                  : "Relay Online (Server Token Unset)"
+                : "Relay Offline (Local Encrypted Queue Active)"}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-5 gap-3 text-xs items-end">
+          <label className="flex items-center gap-2 p-2.5 rounded-lg border border-border/50 bg-background/40 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoCfg.enabled}
+              onChange={(e) => setAutoCfg((c) => ({ ...c, enabled: e.target.checked }))}
+              className="rounded"
+            />
+            <span className="font-semibold">Automatic Capture</span>
+          </label>
+          <div className="space-y-1">
+            <span className="text-muted-foreground">Segment Threshold (1–25 MB)</span>
+            <Input
+              type="number"
+              min={1}
+              max={25}
+              value={autoCfg.segmentMaxMb}
+              onChange={(e) =>
+                setAutoCfg((c) => ({ ...c, segmentMaxMb: Math.min(25, Math.max(1, Number(e.target.value) || 10)) }))
+              }
+              className="h-9 font-mono text-xs"
+            />
+          </div>
+          <div className="space-y-1">
+            <span className="text-muted-foreground">Scheduled Export (min)</span>
+            <Input
+              type="number"
+              min={1}
+              max={1440}
+              value={autoCfg.scheduledExportMinutes}
+              onChange={(e) =>
+                setAutoCfg((c) => ({
+                  ...c,
+                  scheduledExportMinutes: Math.min(1440, Math.max(1, Number(e.target.value) || 15)),
+                }))
+              }
+              className="h-9 font-mono text-xs"
+            />
+          </div>
+          <div className="space-y-1">
+            <span className="text-muted-foreground">Server-Side Relay URL (No Secrets)</span>
+            <Input
+              value={autoCfg.relayUrl}
+              onChange={(e) => setAutoCfg((c) => ({ ...c, relayUrl: e.target.value }))}
+              placeholder="http://127.0.0.1:8787/api/v1/evidence/pcapng"
+              className="h-9 font-mono text-xs"
+            />
+          </div>
+          <Button
+            size="sm"
+            disabled={!ownerUid || !endpointId || savingAutoCfg}
+            onClick={async () => {
+              if (!ownerUid || !endpointId) return;
+              setSavingAutoCfg(true);
+              try {
+                await saveAutoCaptureConfig(ownerUid, endpointId, autoCfg);
+                toast({
+                  title: "Automation Policy Saved",
+                  description: `Auto-PCAPNG ${autoCfg.enabled ? "enabled" : "paused"} (${autoCfg.segmentMaxMb} MB / ${autoCfg.scheduledExportMinutes}m).`,
+                });
+              } catch (err) {
+                toast({
+                  title: "Failed to save policy",
+                  description: err instanceof Error ? err.message : "Error",
+                  variant: "destructive",
+                });
+              } finally {
+                setSavingAutoCfg(false);
+              }
+            }}
+          >
+            {savingAutoCfg ? "Saving..." : "Save Automation Policy"}
+          </Button>
+        </div>
+
+        {evidenceExports.length > 0 && (
+          <div className="overflow-x-auto border border-border/50 rounded-lg">
+            <table className="w-full text-xs">
+              <thead className="bg-muted/50 text-muted-foreground">
+                <tr>
+                  <th className="text-left p-2 font-semibold">Capture ID</th>
+                  <th className="text-left p-2 font-semibold">Packets / Dropped</th>
+                  <th className="text-left p-2 font-semibold">Size / Duration</th>
+                  <th className="text-left p-2 font-semibold">SHA-256</th>
+                  <th className="text-left p-2 font-semibold">Telegram Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/40 font-mono">
+                {evidenceExports.map((ex) => (
+                  <tr key={ex.id} className="hover:bg-muted/30">
+                    <td className="p-2">{ex.captureId}</td>
+                    <td className="p-2">
+                      {ex.packetCount} pkts · {ex.droppedCount} dropped
+                    </td>
+                    <td className="p-2">
+                      {(ex.fileSizeBytes / 1024).toFixed(1)} KB · {ex.durationSec}s
+                    </td>
+                    <td className="p-2 text-[11px] text-muted-foreground" title={ex.sha256}>
+                      {ex.sha256 ? `${ex.sha256.slice(0, 16)}…` : "—"}
+                    </td>
+                    <td className="p-2">
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase",
+                          ex.deliveryStatus === "Delivered"
+                            ? "bg-emerald-500/15 text-emerald-400"
+                            : ex.deliveryStatus === "Failed"
+                            ? "bg-destructive/15 text-destructive"
+                            : "bg-amber-500/15 text-amber-400"
+                        )}
+                      >
+                        {ex.deliveryStatus === "Delivered" ? (
+                          <CheckCircle2 className="w-3 h-3" />
+                        ) : ex.deliveryStatus === "Failed" ? (
+                          <AlertTriangle className="w-3 h-3" />
+                        ) : (
+                          <Clock className="w-3 h-3" />
+                        )}
+                        {ex.deliveryStatus}
+                        {ex.telegramMessageId ? ` (#${ex.telegramMessageId})` : ""}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {sessions.length > 0 && (
         <div className="glass-card rounded-xl border border-border/60 p-4 space-y-2">
           <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">

@@ -188,7 +188,7 @@ service cloud.firestore {
           allow delete: if isOwner(uid);
         }
 
-        // Private Live Screen Stream frame (owner-only read, enrolled agent write)
+        // Private Live Screen Stream (owner-only read, enrolled agent write)
         match /screenStream/{docId} {
           allow read: if isOwner(uid);
           allow create, update: if isEnrolledAgent(uid, endpointId)
@@ -206,12 +206,35 @@ service cloud.firestore {
           allow delete: if isOwner(uid);
         }
 
-        // Real-time bounded packet stream ring (owner-only read, enrolled agent write)
+        // Real-time bounded packet metadata summary (owner-only read, enrolled agent write; never raw PCAPNG blobs)
         match /packetStream/{docId} {
           allow read: if isOwner(uid);
           allow create, update: if isEnrolledAgent(uid, endpointId)
             && request.resource.data.endpointId == endpointId
-            && request.resource.data.updatedAt is timestamp;
+            && request.resource.data.updatedAt is timestamp
+            && !('pcapngBase64' in request.resource.data);
+          allow delete: if isOwner(uid);
+        }
+
+        // Automated PCAPNG capture configuration (no secrets allowed!)
+        match /autoCaptureConfig/{docId} {
+          allow read: if isOwner(uid) || isEnrolledAgent(uid, endpointId);
+          allow create, update: if isOwner(uid)
+            && !('botToken' in request.resource.data)
+            && !('telegramBotToken' in request.resource.data)
+            && !('chatId' in request.resource.data);
+          allow delete: if isOwner(uid);
+        }
+
+        // Automated PCAPNG delivery metadata & SHA-256 receipts only (never raw packet/PCAPNG bytes)
+        match /evidenceExports/{captureId} {
+          allow read: if isOwner(uid);
+          allow create, update: if isEnrolledAgent(uid, endpointId)
+            && request.resource.data.endpointId == endpointId
+            && request.resource.data.sha256 is string
+            && request.resource.data.fileSizeBytes is int
+            && !('pcapngBase64' in request.resource.data)
+            && !('rawFrameBase64' in request.resource.data);
           allow delete: if isOwner(uid);
         }
 

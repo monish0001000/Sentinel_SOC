@@ -730,21 +730,47 @@ public sealed class FirebaseClient : IDisposable
         string frameBase64,
         int width,
         int height,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? relayBaseUrl = null)
     {
-        var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/screenStream/current";
-        var payload = new
+        // Stream to authenticated relay if configured; otherwise write bounded live frame to Firestore
+        // so the Spark web console (without a paid relay server) can display live monitoring.
+        if (!string.IsNullOrWhiteSpace(relayBaseUrl) && !string.IsNullOrWhiteSpace(frameBase64))
         {
-            fields = new
+            var relayFrameUrl = $"{relayBaseUrl.TrimEnd('/')}/api/v1/screen/frame";
+            var relayBody = JsonSerializer.Serialize(new
             {
-                sessionId = StringVal(sessionId),
-                seq = IntVal(seq),
-                frameBase64 = StringVal(frameBase64),
-                width = IntVal(width),
-                height = IntVal(height),
-                updatedAt = TimestampVal(DateTimeOffset.UtcNow)
-            }
+                endpointId = identity.EndpointId,
+                sessionId,
+                seq,
+                width,
+                height,
+                frameBase64
+            });
+            using var relayReq = new HttpRequestMessage(HttpMethod.Post, relayFrameUrl)
+            {
+                Content = new StringContent(relayBody, Encoding.UTF8, "application/json")
+            };
+            relayReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", idToken);
+            using var relayResp = await _http.SendAsync(relayReq, ct);
+        }
+
+        var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/screenStream/current";
+        var fields = new Dictionary<string, object>
+        {
+            ["endpointId"] = StringVal(identity.EndpointId),
+            ["sessionId"] = StringVal(sessionId),
+            ["seq"] = IntVal(seq),
+            ["streamTransport"] = StringVal(string.IsNullOrWhiteSpace(relayBaseUrl) ? "firestore" : "relay"),
+            ["width"] = IntVal(width),
+            ["height"] = IntVal(height),
+            ["updatedAt"] = TimestampVal(DateTimeOffset.UtcNow)
         };
+        if (string.IsNullOrWhiteSpace(relayBaseUrl) && !string.IsNullOrWhiteSpace(frameBase64))
+        {
+            fields["frameBase64"] = StringVal(frameBase64);
+        }
+        var payload = new { fields };
         await SendFirestoreRequestAsync(HttpMethod.Patch, url, idToken, payload, ct);
     }
 
@@ -757,6 +783,7 @@ public sealed class FirebaseClient : IDisposable
         var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/screenCaptures/{Uri.EscapeDataString(record.CaptureId)}";
         var fields = new Dictionary<string, object>
         {
+            ["endpointId"] = StringVal(identity.EndpointId),
             ["sessionId"] = StringVal(record.SessionId),
             ["triggerType"] = StringVal(record.TriggerType),
             ["capturedAt"] = TimestampVal(record.CapturedAt),
@@ -814,7 +841,7 @@ public sealed class FirebaseClient : IDisposable
                     browserDomain = StringVal(p.BrowserDomain),
                     urlSource = StringVal(p.UrlSource),
                     payloadPreview = StringVal(p.PayloadPreview),
-                    rawFrameBase64 = StringVal(p.RawFrameBase64)
+                    hasRawCapture = BoolVal(!string.IsNullOrEmpty(p.RawFrameBase64))
                 }
             }
         }).ToArray();
@@ -833,6 +860,64 @@ public sealed class FirebaseClient : IDisposable
             }
         };
         await SendFirestoreRequestAsync(HttpMethod.Patch, url, idToken, payload, ct);
+    }
+
+    public async Task UploadEvidenceExportMetadataAsync(
+        AgentIdentity identity,
+        string idToken,
+        Collectors.PcapngSegmentRecord record,
+        CancellationToken ct)
+    {
+        var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/evidenceExports/{Uri.EscapeDataString(record.CaptureId)}";
+        var payload = new
+        {
+            fields = new
+            {
+                captureId = StringVal(record.CaptureId),
+                endpointId = StringVal(identity.EndpointId),
+                endpointName = StringVal(record.EndpointName),
+                segmentSeq = IntVal(record.SegmentSeq),
+                startedAt = TimestampVal(record.StartedAtUtc),
+                stoppedAt = TimestampVal(record.StoppedAtUtc),
+                durationSec = IntVal(record.DurationSec),
+                fileSizeBytes = IntVal(record.FileSizeBytes),
+                packetCount = IntVal(record.PacketCount),
+                droppedCount = IntVal(record.DroppedCount),
+                protocols = StringVal(record.ProtocolsSummary),
+                sha256 = StringVal(record.Sha256),
+                deliveryStatus = StringVal(record.DeliveryStatus),
+                telegramMessageId = StringVal(record.TelegramMessageId),
+                errorMessage = StringVal(record.ErrorMessage),
+                rotationReason = StringVal(record.RotationReason),
+                updatedAt = TimestampVal(DateTimeOffset.UtcNow)
+            }
+        };
+        await SendFirestoreRequestAsync(HttpMethod.Patch, url, idToken, payload, ct);
+    }
+
+    public async Task<Collectors.AutoCaptureConfig?> FetchAutoCaptureConfigAsync(
+        AgentIdentity identity,
+        string idToken,
+        CancellationToken ct)
+    {
+        var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/autoCaptureConfig/current";
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", idToken);
+        using var resp = await _http.SendAsync(req, ct);
+        if (!resp.IsSuccessStatusCode) return null;
+
+        var json = await resp.Content.ReadAsStringAsync(ct);
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("fields", out var fields)) return null;
+
+        return new Collectors.AutoCaptureConfig
+        {
+            Enabled = !fields.TryGetProperty("enabled", out var en) || !en.TryGetProperty("booleanValue", out var enVal) || enVal.GetBoolean(),
+            SegmentMaxMb = fields.TryGetProperty("segmentMaxMb", out var sm) && sm.TryGetProperty("integerValue", out var smVal) && int.TryParse(smVal.GetString(), out var smb) ? smb : 10,
+            ScheduledExportMinutes = fields.TryGetProperty("scheduledExportMinutes", out var se) && se.TryGetProperty("integerValue", out var seVal) && int.TryParse(seVal.GetString(), out var sem) ? sem : 15,
+            MaxLocalStorageMb = fields.TryGetProperty("maxLocalStorageMb", out var ms) && ms.TryGetProperty("integerValue", out var msVal) && int.TryParse(msVal.GetString(), out var msm) ? msm : 200,
+            RelayUrl = fields.TryGetProperty("relayUrl", out var ru) && ru.TryGetProperty("stringValue", out var ruVal) ? ruVal.GetString() ?? string.Empty : string.Empty
+        };
     }
 
     private async Task SendFirestoreCreateIdempotentAsync(string url, string idToken, object payload, CancellationToken ct)

@@ -46,6 +46,29 @@ export function decodeBase64ToBytes(b64: string): Uint8Array {
   return bytes;
 }
 
+/**
+ * Ensures bytes written to LINKTYPE_IPV4 (228) are genuine raw IPv4 packets ((b[0] >> 4) === 4).
+ * If a legacy pre-v1.5.4 agent prepended a 14-byte Ethernet II header (EtherType 0x0800 at [12..13]),
+ * strip those 14 bytes; otherwise reject non-IPv4 frames so Wireshark never sees "Bogus IPv4 version".
+ */
+export function normalizeRawIpv4ForPcapng(frameBytes: Uint8Array): Uint8Array | null {
+  if (frameBytes.length >= 20 && (frameBytes[0] >> 4) === 4) {
+    const ihl = (frameBytes[0] & 0x0f) * 4;
+    if (ihl >= 20 && frameBytes.length >= ihl) return frameBytes;
+  }
+  if (
+    frameBytes.length >= 34 &&
+    frameBytes[12] === 0x08 &&
+    frameBytes[13] === 0x00 &&
+    (frameBytes[14] >> 4) === 4
+  ) {
+    const stripped = frameBytes.slice(14);
+    const ihl = (stripped[0] & 0x0f) * 4;
+    if (ihl >= 20 && stripped.length >= ihl) return stripped;
+  }
+  return null;
+}
+
 function pad4(len: number): number {
   return (4 - (len % 4)) % 4;
 }
@@ -65,16 +88,16 @@ export function buildSectionHeaderBlock(): Uint8Array {
   return new Uint8Array(buf);
 }
 
-export function buildInterfaceDescriptionBlock(ifName = "Sentinel-NIC"): Uint8Array {
-  // IDB: Type(4)=1, TotalLen(4)=20 + opt(12), LinkType(2)=1 (Ethernet), Reserved(2)=0, SnapLen(4)=65535
-  // Option if_tsresol (code 9, len 1, val 6 = 10^-6s, padded to 4) + opt_endofopt (code 0, len 0)
+export function buildInterfaceDescriptionBlock(ifName = "Sentinel-IPv4"): Uint8Array {
+  // IDB: Type(4)=1, TotalLen(4)=32, LinkType(2)=228 (LINKTYPE_IPV4 - raw IPv4 without fabricated L2/MAC headers),
+  // Reserved(2)=0, SnapLen(4)=65535, Option if_tsresol(9, len 1, val 6 = 10^-6s), opt_endofopt
   void ifName;
   const totalLen = 32;
   const buf = new ArrayBuffer(totalLen);
   const dv = new DataView(buf);
   dv.setUint32(0, 0x00000001, true);
   dv.setUint32(4, totalLen, true);
-  dv.setUint16(8, 1, true); // LINKTYPE_ETHERNET
+  dv.setUint16(8, 228, true); // LINKTYPE_IPV4
   dv.setUint16(10, 0, true);
   dv.setUint32(12, 65535, true);
   // Option: if_tsresol = 6 (microseconds)
@@ -117,19 +140,26 @@ export async function appendPacketsToIndexedDb(
   packets: PcapngPacketInput[]
 ): Promise<{ addedCount: number; addedBytes: number; skippedNoRaw: number }> {
   const valid = packets.filter((p) => Boolean(p.rawFrameBase64));
-  const skippedNoRaw = packets.length - valid.length;
+  let skippedNoRaw = packets.length - valid.length;
   if (valid.length === 0) return { addedCount: 0, addedBytes: 0, skippedNoRaw };
 
   const db = await openPcapDb();
   let addedBytes = 0;
+  let addedCount = 0;
 
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_CHUNKS, "readwrite");
     const store = tx.objectStore(STORE_CHUNKS);
     for (const pkt of valid) {
-      const frame = decodeBase64ToBytes(pkt.rawFrameBase64);
+      const decoded = decodeBase64ToBytes(pkt.rawFrameBase64);
+      const frame = normalizeRawIpv4ForPcapng(decoded);
+      if (!frame) {
+        skippedNoRaw++;
+        continue;
+      }
       const epb = buildEnhancedPacketBlock(frame, pkt.capturedAt.getTime());
       addedBytes += epb.byteLength;
+      addedCount++;
       store.add({
         sessionId,
         epbBytes: epb,
@@ -142,7 +172,7 @@ export async function appendPacketsToIndexedDb(
   });
 
   db.close();
-  return { addedCount: valid.length, addedBytes, skippedNoRaw };
+  return { addedCount, addedBytes, skippedNoRaw };
 }
 
 export async function exportSessionAsPcapngBlob(sessionId: string): Promise<{ blob: Blob; packetCount: number; fileSizeBytes: number }> {
@@ -198,7 +228,9 @@ export function buildPcapngBlobFromPackets(packets: PcapngPacketInput[]): { blob
 
   for (const pkt of packets) {
     if (!pkt.rawFrameBase64) continue;
-    const epb = buildEnhancedPacketBlock(decodeBase64ToBytes(pkt.rawFrameBase64), pkt.capturedAt.getTime());
+    const frame = normalizeRawIpv4ForPcapng(decodeBase64ToBytes(pkt.rawFrameBase64));
+    if (!frame) continue;
+    const epb = buildEnhancedPacketBlock(frame, pkt.capturedAt.getTime());
     parts.push(epb.buffer as ArrayBuffer);
     totalBytes += epb.byteLength;
     count++;

@@ -551,19 +551,37 @@ class FirebaseRestClient(private val config: AgentConfig) {
         seq: Int,
         frameBase64: String,
         width: Int,
-        height: Int
+        height: Int,
+        relayBaseUrl: String? = null
     ) {
+        // Stream raw JPEG frame ONLY to authenticated server-side relay (never to Firestore!)
+        if (!relayBaseUrl.isNullOrBlank() && frameBase64.isNotBlank()) {
+            runCatching {
+                val relayObj = JSONObject()
+                    .put("endpointId", identity.endpointId)
+                    .put("sessionId", sessionId)
+                    .put("seq", seq)
+                    .put("width", width)
+                    .put("height", height)
+                    .put("frameBase64", frameBase64)
+                sendJsonRequest("POST", "${relayBaseUrl.trimEnd('/')}/api/v1/screen/frame", idToken, relayObj)
+            }
+        }
+
+        // Write screenStream/current (includes frameBase64 when no external relay is configured)
         val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}/screenStream/current"
-        val payload = JSONObject().put(
-            "fields",
-            JSONObject()
-                .put("sessionId", strVal(sessionId))
-                .put("seq", intVal(seq.toLong()))
-                .put("frameBase64", strVal(frameBase64))
-                .put("width", intVal(width.toLong()))
-                .put("height", intVal(height.toLong()))
-                .put("updatedAt", tsVal(Instant.now().toString()))
-        )
+        val fields = JSONObject()
+            .put("endpointId", strVal(identity.endpointId))
+            .put("sessionId", strVal(sessionId))
+            .put("seq", intVal(seq.toLong()))
+            .put("streamTransport", strVal(if (relayBaseUrl.isNullOrBlank()) "firestore" else "relay"))
+            .put("width", intVal(width.toLong()))
+            .put("height", intVal(height.toLong()))
+            .put("updatedAt", tsVal(Instant.now().toString()))
+        if (relayBaseUrl.isNullOrBlank() && frameBase64.isNotBlank()) {
+            fields.put("frameBase64", strVal(frameBase64))
+        }
+        val payload = JSONObject().put("fields", fields)
         sendJsonRequest("PATCH", url, idToken, payload)
     }
 
@@ -574,6 +592,7 @@ class FirebaseRestClient(private val config: AgentConfig) {
     ) {
         val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}/screenCaptures/${record.captureId}"
         val fields = JSONObject()
+            .put("endpointId", strVal(identity.endpointId))
             .put("sessionId", strVal(record.sessionId))
             .put("triggerType", strVal(record.triggerType))
             .put("capturedAt", tsVal(record.capturedAtIso))

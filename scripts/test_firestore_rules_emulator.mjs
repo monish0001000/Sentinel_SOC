@@ -140,10 +140,20 @@ async function main() {
     fields: {
       endpointId: { stringValue: "ep-1" },
       updatedAt: { timestampValue: new Date().toISOString() },
+      streamTransport: { stringValue: "firestore" },
+      seq: { integerValue: "1" },
       frameBase64: { stringValue: "ZmFrZQ==" },
     },
   });
-  assertStatus("Enrolled agent writes private screenStream/current", agentStreamWrite, [200]);
+  assertStatus("Enrolled agent writes screenStream/current", agentStreamWrite, [200]);
+
+  const tokenInConfigBlocked = await req("PATCH", "/users/owner-1/endpoints/ep-1/autoCaptureConfig/current", ownerJwt, {
+    fields: {
+      enabled: { booleanValue: true },
+      botToken: { stringValue: "should-be-blocked" },
+    },
+  });
+  assertStatus("Bot token blocked in Firestore autoCaptureConfig", tokenInConfigBlocked, [403]);
 
   const otherStreamRead = await req("GET", "/users/owner-1/endpoints/ep-1/screenStream/current", otherJwt);
   assertStatus("Cross-tenant owner blocked from screenStream/current", otherStreamRead, [403]);

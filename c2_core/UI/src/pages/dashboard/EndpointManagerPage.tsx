@@ -366,7 +366,7 @@ const EndpointManagerPage = () => {
   const s = endpoint.deviceSensors;
   const conns = endpoint.activeConnections || [];
   const hasTelegramConfigured = Boolean(
-    (botToken.trim() || savedTg?.botToken?.trim()) && (chatId.trim() || savedTg?.chatId?.trim())
+    savedTg?.botToken?.trim() && savedTg?.chatId?.trim()
   );
 
   return (
