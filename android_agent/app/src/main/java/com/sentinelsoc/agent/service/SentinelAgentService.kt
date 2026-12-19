@@ -600,10 +600,15 @@ class SentinelAgentService : Service() {
                     }
                     "start_screen_monitor" -> {
                         val cfg = identityStore.loadConfig()
+                        val tok = pol.telegramBotToken?.trim()?.takeIf { it.isNotEmpty() } ?: cfg?.telegramBotToken
+                        val chat = pol.telegramChatId?.trim()?.takeIf { it.isNotEmpty() } ?: cfg?.telegramChatId
+                        if (cfg != null && !tok.isNullOrBlank() && !chat.isNullOrBlank()) {
+                            identityStore.saveConfig(cfg.copy(telegramBotToken = tok, telegramChatId = chat))
+                        }
                         val (_, msg) = screenMonitor.startSessionRequest(
                             intervalSeconds = pol.intervalSeconds,
-                            token = cfg?.telegramBotToken,
-                            chat = cfg?.telegramChatId
+                            token = tok,
+                            chat = chat
                         )
                         PolicyAck(
                             ackId = "${pol.policyId}_applied",
@@ -635,6 +640,13 @@ class SentinelAgentService : Service() {
                         )
                     }
                     "capture_screenshot_now" -> {
+                        val cfg = identityStore.loadConfig()
+                        val tok = pol.telegramBotToken?.trim()?.takeIf { it.isNotEmpty() } ?: cfg?.telegramBotToken
+                        val chat = pol.telegramChatId?.trim()?.takeIf { it.isNotEmpty() } ?: cfg?.telegramChatId
+                        if (cfg != null && !tok.isNullOrBlank() && !chat.isNullOrBlank()) {
+                            identityStore.saveConfig(cfg.copy(telegramBotToken = tok, telegramChatId = chat))
+                            screenMonitor.updateTelegramCredentials(tok, chat)
+                        }
                         val (ok, msg) = screenMonitor.requestCaptureNow()
                         PolicyAck(
                             ackId = "${pol.policyId}_${if (ok) "applied" else "failed"}",
