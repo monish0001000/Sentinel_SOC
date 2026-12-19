@@ -1,26 +1,23 @@
 import { Navigate, Outlet } from "react-router-dom";
+import { useAuth } from "@/context/AuthContext";
 
-interface ProtectedRouteProps {
-    allowedRoles?: string[];
-}
+const ProtectedRoute = () => {
+  const { user, loading, isConfigured, sessionExpiredReason } = useAuth();
 
-const ProtectedRoute = ({ allowedRoles }: ProtectedRouteProps) => {
-    const token = localStorage.getItem("sentinel_token");
-    const userRole = localStorage.getItem("sentinel_role");
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-sm text-muted-foreground">
+        Verifying session...
+      </div>
+    );
+  }
 
-    if (!token) {
-        return <Navigate to="/login" replace />;
-    }
+  if (!isConfigured || !user) {
+    const suffix = sessionExpiredReason === "idle_timeout" ? "?reason=idle_timeout" : "";
+    return <Navigate to={`/login${suffix}`} replace />;
+  }
 
-    if (allowedRoles && userRole && !allowedRoles.includes(userRole)) {
-        // Optional: Redirect to a "Not Authorized" page or just home
-        // For now, redirect to dashboard home which they might have read access to,
-        // or if they are totally blocked, back to login.
-        // If we are wrapping specific admin routes, we redirect to dashboard root.
-        return <Navigate to="/dashboard" replace />;
-    }
-
-    return <Outlet />;
+  return <Outlet />;
 };
 
 export default ProtectedRoute;
