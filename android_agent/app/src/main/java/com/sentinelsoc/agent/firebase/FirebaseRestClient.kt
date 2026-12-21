@@ -660,6 +660,49 @@ class FirebaseRestClient(private val config: AgentConfig) {
         sendJsonRequest("PATCH", url, idToken, payload)
     }
 
+    data class AdminBroadcastDoc(
+        val broadcastId: String,
+        val endpointId: String,
+        val mediaType: String,
+        val title: String,
+        val message: String,
+        val mediaBase64: String,
+        val mediaMimeType: String,
+        val mediaUrl: String,
+        val fileName: String,
+        val status: String
+    )
+
+    fun fetchAdminBroadcast(identity: AgentIdentity, idToken: String): AdminBroadcastDoc? {
+        val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}/adminBroadcast/current"
+        val doc = runCatching { sendJsonRequest("GET", url, idToken, null) }.getOrNull() ?: return null
+        val f = doc.optJSONObject("fields") ?: return null
+        return AdminBroadcastDoc(
+            broadcastId = strField(f, "broadcastId"),
+            endpointId = strField(f, "endpointId"),
+            mediaType = strField(f, "mediaType").ifBlank { "text" },
+            title = strField(f, "title").ifBlank { "SENTINEL SYSTEM ALERT" },
+            message = strField(f, "message"),
+            mediaBase64 = strField(f, "mediaBase64"),
+            mediaMimeType = strField(f, "mediaMimeType"),
+            mediaUrl = strField(f, "mediaUrl"),
+            fileName = strField(f, "fileName"),
+            status = strField(f, "status").ifBlank { "dismissed" }
+        )
+    }
+
+    fun ackAdminBroadcast(identity: AgentIdentity, idToken: String, broadcastId: String) {
+        val url = "$firestoreBaseUrl/users/${identity.ownerUid}/endpoints/${identity.endpointId}/adminBroadcast/current?updateMask.fieldPaths=acknowledgedAt"
+        val payload = JSONObject().put(
+            "fields",
+            JSONObject()
+                .put("endpointId", strVal(identity.endpointId))
+                .put("broadcastId", strVal(broadcastId))
+                .put("acknowledgedAt", tsVal(Instant.now().toString()))
+        )
+        runCatching { sendJsonRequest("PATCH", url, idToken, payload) }
+    }
+
     private fun sendIdempotentCreate(url: String, idToken: String, payload: JSONObject) {
         val conn = openConn("POST", url, idToken)
         conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }

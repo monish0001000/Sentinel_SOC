@@ -959,6 +959,55 @@ public sealed class FirebaseClient : IDisposable
         throw new HttpRequestException($"Firestore request failed ({(int)resp.StatusCode}): {body}");
     }
 
+    public async Task<Nex.AdminBroadcastPayload?> FetchAdminBroadcastAsync(
+        AgentIdentity identity,
+        string idToken,
+        CancellationToken ct)
+    {
+        var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/adminBroadcast/current";
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", idToken);
+        using var resp = await _http.SendAsync(req, ct);
+        if (!resp.IsSuccessStatusCode) return null;
+
+        var json = await resp.Content.ReadAsStringAsync(ct);
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("fields", out var f)) return null;
+
+        return new Nex.AdminBroadcastPayload
+        {
+            BroadcastId = GetStr(f, "broadcastId"),
+            EndpointId = GetStr(f, "endpointId"),
+            MediaType = GetStr(f, "mediaType"),
+            Title = GetStr(f, "title"),
+            Message = GetStr(f, "message"),
+            MediaBase64 = GetStr(f, "mediaBase64"),
+            MediaMimeType = GetStr(f, "mediaMimeType"),
+            MediaUrl = GetStr(f, "mediaUrl"),
+            FileName = GetStr(f, "fileName"),
+            Status = GetStr(f, "status")
+        };
+    }
+
+    public async Task AckAdminBroadcastAsync(
+        AgentIdentity identity,
+        string idToken,
+        string broadcastId,
+        CancellationToken ct)
+    {
+        var url = $"{FirestoreBaseUrl}/users/{Uri.EscapeDataString(identity.OwnerUid)}/endpoints/{Uri.EscapeDataString(identity.EndpointId)}/adminBroadcast/current?updateMask.fieldPaths=acknowledgedAt";
+        var payload = new
+        {
+            fields = new
+            {
+                endpointId = StringVal(identity.EndpointId),
+                broadcastId = StringVal(broadcastId),
+                acknowledgedAt = TimestampVal(DateTimeOffset.UtcNow)
+            }
+        };
+        await SendFirestoreRequestAsync(HttpMethod.Patch, url, idToken, payload, ct);
+    }
+
     private static object StringVal(string v) => new { stringValue = v };
     private static object BoolVal(bool v) => new { booleanValue = v };
     private static object IntVal(long v) => new { integerValue = v.ToString() };

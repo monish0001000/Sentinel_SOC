@@ -1612,3 +1612,113 @@ export function subscribeEvidenceExports(
     );
   });
 }
+
+export type AdminBroadcastMediaType = "text" | "image" | "audio" | "video";
+
+export interface AdminBroadcastRecord {
+  broadcastId: string;
+  endpointId: string;
+  mediaType: AdminBroadcastMediaType;
+  title: string;
+  message: string;
+  mediaBase64?: string;
+  mediaMimeType?: string;
+  mediaUrl?: string;
+  fileName?: string;
+  status: "active" | "dismissed";
+  sentAt: Date;
+  acknowledgedAt?: Date | null;
+}
+
+export function subscribeAdminBroadcast(
+  ownerUid: string,
+  endpointId: string,
+  onUpdate: (rec: AdminBroadcastRecord | null) => void
+): Unsubscribe {
+  if (!db || !endpointId) {
+    onUpdate(null);
+    return () => {};
+  }
+  const ref = doc(db, "users", ownerUid, "endpoints", endpointId, "adminBroadcast", "current");
+  return onSnapshot(ref, (snap) => {
+    if (!snap.exists()) {
+      onUpdate(null);
+      return;
+    }
+    const d = snap.data();
+    onUpdate({
+      broadcastId: String(d.broadcastId || ""),
+      endpointId: String(d.endpointId || endpointId),
+      mediaType: (d.mediaType as AdminBroadcastMediaType) || "text",
+      title: String(d.title || "SENTINEL SYSTEM ALERT"),
+      message: String(d.message || ""),
+      mediaBase64: d.mediaBase64 ? String(d.mediaBase64) : undefined,
+      mediaMimeType: d.mediaMimeType ? String(d.mediaMimeType) : undefined,
+      mediaUrl: d.mediaUrl ? String(d.mediaUrl) : undefined,
+      fileName: d.fileName ? String(d.fileName) : undefined,
+      status: d.status === "dismissed" ? "dismissed" : "active",
+      sentAt: d.sentAt?.toDate ? d.sentAt.toDate() : new Date(),
+      acknowledgedAt: d.acknowledgedAt?.toDate ? d.acknowledgedAt.toDate() : null,
+    });
+  });
+}
+
+export async function sendAdminBroadcast(params: {
+  ownerUid: string;
+  endpointId: string;
+  mediaType: AdminBroadcastMediaType;
+  title: string;
+  message: string;
+  mediaBase64?: string;
+  mediaMimeType?: string;
+  mediaUrl?: string;
+  fileName?: string;
+}): Promise<string> {
+  if (!db) throw new Error("Firebase is not configured.");
+  const broadcastId = `bcast_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const ref = doc(db, "users", params.ownerUid, "endpoints", params.endpointId, "adminBroadcast", "current");
+  await setDoc(ref, {
+    broadcastId,
+    endpointId: params.endpointId,
+    mediaType: params.mediaType,
+    title: params.title,
+    message: params.message,
+    mediaBase64: params.mediaBase64 || null,
+    mediaMimeType: params.mediaMimeType || null,
+    mediaUrl: params.mediaUrl || null,
+    fileName: params.fileName || null,
+    status: "active",
+    sentAt: serverTimestamp(),
+    acknowledgedAt: null,
+  });
+  await writeAuditEvent(params.ownerUid, {
+    action: "admin_broadcast_sent",
+    targetEndpointId: params.endpointId,
+    details: `${params.mediaType}: ${params.title}`,
+  });
+  return broadcastId;
+}
+
+export async function dismissAdminBroadcast(
+  ownerUid: string,
+  endpointId: string,
+  broadcastId?: string
+): Promise<void> {
+  if (!db) return;
+  const ref = doc(db, "users", ownerUid, "endpoints", endpointId, "adminBroadcast", "current");
+  await setDoc(
+    ref,
+    {
+      broadcastId: broadcastId || `dismiss_${Date.now()}`,
+      endpointId,
+      status: "dismissed",
+      dismissedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+  await writeAuditEvent(ownerUid, {
+    action: "admin_broadcast_dismissed",
+    targetEndpointId: endpointId,
+    details: `Dismissed active broadcast (${broadcastId || "current"})`,
+  });
+}

@@ -34,6 +34,7 @@ import { cn } from "@/lib/utils";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import { useAuth } from "@/context/AuthContext";
 import { useSelectedEndpoint } from "@/context/EndpointContext";
+import { AdminBroadcastCard } from "@/components/dashboard/AdminBroadcastCard";
 import {
   acknowledgeEndpointAlert,
   createSafeFirewallPolicy,
@@ -793,6 +794,13 @@ const EndpointManagerPage = () => {
       </div>
 
       {/* Live Network Connections + Quick Firewall Rules */}
+      <AdminBroadcastCard
+        ownerUid={ownerUid}
+        endpointId={endpoint.endpointId}
+        hostname={endpoint.hostname || endpoint.endpointId}
+        disabled={Boolean(endpoint.revoked)}
+      />
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 glass-card rounded-xl border border-border/60 p-5 space-y-3">
           <div className="flex items-center justify-between">

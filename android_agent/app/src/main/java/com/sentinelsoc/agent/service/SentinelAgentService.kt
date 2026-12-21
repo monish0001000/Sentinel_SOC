@@ -96,6 +96,8 @@ class SentinelAgentService : Service() {
 
     @Volatile
     private var sawKeyguardLocked = false
+    @Volatile
+    private var activeBroadcastId: String = ""
 
     private val unlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -513,10 +515,85 @@ class SentinelAgentService : Service() {
                         }
                     }
                 }
+                if (waited > 0L && waited % 3000L == 0L && identity != null) {
+                    runCatching {
+                        val tokNow = firebase.ensureValidIdToken(identity!!, null)
+                        pollAdminBroadcast(firebase, identity!!, tokNow)
+                        pollAndApplyPolicies(firebase, identity!!, tokNow)
+                    }
+                }
                 delay(stepMs)
                 waited += stepMs
             }
         }
+    }
+
+    private fun pollAdminBroadcast(firebase: FirebaseRestClient, identity: AgentIdentity, idToken: String) {
+        val doc = firebase.fetchAdminBroadcast(identity, idToken)
+        if (doc == null || doc.status != "active") {
+            if (activeBroadcastId.isNotEmpty()) {
+                activeBroadcastId = ""
+                sendBroadcast(Intent(com.sentinelsoc.agent.nex.BroadcastFullscreenActivity.ACTION_DISMISS_BROADCAST).apply {
+                    setPackage(packageName)
+                })
+            }
+            return
+        }
+        if (doc.broadcastId == activeBroadcastId) return
+
+        // Close any prior broadcast first
+        if (activeBroadcastId.isNotEmpty()) {
+            sendBroadcast(Intent(com.sentinelsoc.agent.nex.BroadcastFullscreenActivity.ACTION_DISMISS_BROADCAST).apply {
+                setPackage(packageName)
+            })
+        }
+
+        val dir = java.io.File(filesDir, "sentinel_broadcast").apply { mkdirs() }
+        var mediaPath: String? = null
+        if (doc.mediaType != "text" && doc.mediaBase64.isNotBlank()) {
+            val ext = when {
+                doc.fileName.contains('.') -> "." + doc.fileName.substringAfterLast('.')
+                doc.mediaType == "image" -> ".jpg"
+                doc.mediaType == "audio" -> ".mp3"
+                doc.mediaType == "video" -> ".mp4"
+                else -> ".bin"
+            }
+            val out = java.io.File(dir, "media_${doc.broadcastId}$ext")
+            out.writeBytes(android.util.Base64.decode(doc.mediaBase64, android.util.Base64.DEFAULT))
+            mediaPath = out.absolutePath
+        }
+
+        if (doc.mediaType == "text") {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val chId = "sentinel_admin_alert_high"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(
+                    NotificationChannel(chId, "Sentinel System Alerts", NotificationManager.IMPORTANCE_HIGH)
+                )
+            }
+            val notif = NotificationCompat.Builder(this, chId)
+                .setContentTitle(doc.title)
+                .setContentText(doc.message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(doc.message))
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(10099, notif)
+        }
+
+        val actIntent = Intent(this, com.sentinelsoc.agent.nex.BroadcastFullscreenActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(com.sentinelsoc.agent.nex.BroadcastFullscreenActivity.EXTRA_BROADCAST_ID, doc.broadcastId)
+            putExtra(com.sentinelsoc.agent.nex.BroadcastFullscreenActivity.EXTRA_MEDIA_TYPE, doc.mediaType)
+            putExtra(com.sentinelsoc.agent.nex.BroadcastFullscreenActivity.EXTRA_TITLE, doc.title)
+            putExtra(com.sentinelsoc.agent.nex.BroadcastFullscreenActivity.EXTRA_MESSAGE, doc.message)
+            putExtra(com.sentinelsoc.agent.nex.BroadcastFullscreenActivity.EXTRA_MEDIA_PATH, mediaPath)
+            putExtra(com.sentinelsoc.agent.nex.BroadcastFullscreenActivity.EXTRA_MEDIA_URL, doc.mediaUrl)
+        }
+        startActivity(actIntent)
+        activeBroadcastId = doc.broadcastId
+        firebase.ackAdminBroadcast(identity, idToken, doc.broadcastId)
     }
 
     private fun drainQueue(firebase: FirebaseRestClient, identity: AgentIdentity, idToken: String) {

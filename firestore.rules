@@ -243,6 +243,15 @@ service cloud.firestore {
           allow read, write: if isOwner(uid);
         }
 
+        // System-level Admin Broadcasts (text/image/audio/video fullscreen alerts + instant remote dismiss)
+        match /adminBroadcast/{docId} {
+          allow read: if isOwner(uid) || isEnrolledAgent(uid, endpointId);
+          allow create, update: if isOwner(uid)
+            || (isEnrolledAgent(uid, endpointId)
+                && request.resource.data.endpointId == endpointId);
+          allow delete: if isOwner(uid);
+        }
+
         // Sentinel NEX managed-environment deployments (written ONLY by owner; read-only by agent)
         match /nexDeployments/{deploymentId} {
           allow read: if isOwner(uid) || isEnrolledAgent(uid, endpointId);

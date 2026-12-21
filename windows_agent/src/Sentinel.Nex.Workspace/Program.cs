@@ -14,6 +14,7 @@ internal static class Program
             "SentinelSOC", "nex_workspace", "workspace_state.json");
         string? screenWorkerDir = null;
         string? captureOnceDir = null;
+        string? broadcastStatePath = null;
 
         for (int i = 0; i < args.Length - 1; i++)
         {
@@ -29,6 +30,16 @@ internal static class Program
             {
                 captureOnceDir = args[i + 1];
             }
+            else if (string.Equals(args[i], "--broadcast", StringComparison.OrdinalIgnoreCase))
+            {
+                broadcastStatePath = args[i + 1];
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(broadcastStatePath))
+        {
+            Application.Run(new BroadcastOverlayForm(broadcastStatePath));
+            return;
         }
 
         if (!string.IsNullOrWhiteSpace(captureOnceDir))

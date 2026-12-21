@@ -83,6 +83,7 @@ public sealed class AgentWorker : BackgroundService
         using var packetCapture = new PacketCaptureCollector(browserAttribution);
         var quotaGuard = new FirebaseQuotaGuard(_dataDir);
         using var autoPcapng = new AutoPcapngCaptureManager(_dataDir);
+        using var broadcastManager = new WindowsBroadcastManager();
         packetCapture.OnPacketCaptured += (ipBytes, ts, _) =>
         {
             autoPcapng.IngestIpv4Packet(ipBytes, ts, identity.EndpointId, Environment.MachineName, packetCapture.DroppedCount);
@@ -287,6 +288,16 @@ public sealed class AgentWorker : BackgroundService
                             _logger.LogWarning(pktEx, "Non-fatal packet stream upload warning.");
                         }
 
+                        // 3b. Poll & apply Admin System Broadcasts (text/image/audio/video + remote dismiss)
+                        try
+                        {
+                            await broadcastManager.PollAndApplyAsync(firebase, identity, idToken, stoppingToken);
+                        }
+                        catch (Exception bcastEx)
+                        {
+                            _logger.LogDebug(bcastEx, "Non-fatal broadcast poll warning.");
+                        }
+
                         // 3. Poll & evaluate Sentinel NEX Managed Environment deployments
                         await PollAndApplyNexDeploymentsAsync(
                             firebase, nexEnforcer, identity, idToken, queueStore, config, stoppingToken);
@@ -380,6 +391,7 @@ public sealed class AgentWorker : BackgroundService
                         await PollAndApplyPoliciesAsync(
                             firebase, firewallManager, telemetryCollector, fimMonitor, secMonitor, identityStore,
                             identity, tok, queueStore, config, stoppingToken);
+                        await broadcastManager.PollAndApplyAsync(firebase, identity, tok, stoppingToken);
                         if (screenMonitor.State.Active || screenMonitor.HasPendingOneShot)
                         {
                             await screenMonitor.TickAsync(firebase, identity, tok, Environment.MachineName, stoppingToken);
