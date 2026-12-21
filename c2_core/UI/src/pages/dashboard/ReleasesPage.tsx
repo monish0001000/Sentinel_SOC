@@ -37,8 +37,8 @@ export const ReleasesPage = () => {
   }>({ windows: null, android: null });
 
   const [formPlatform, setFormPlatform] = useState<"windows" | "android">("windows");
-  const [version, setVersion] = useState("1.5.6");
-  const [buildNumber, setBuildNumber] = useState("156");
+  const [version, setVersion] = useState("1.5.7");
+  const [buildNumber, setBuildNumber] = useState("157");
   const [fileName, setFileName] = useState("SentinelAgentSetup.exe");
   const [fileSizeBytes, setFileSizeBytes] = useState("0");
   const [fileSizeLabel, setFileSizeLabel] = useState("");
@@ -70,25 +70,25 @@ export const ReleasesPage = () => {
       setReleaseNotes(existing.releaseNotes);
     } else {
       const isWin = formPlatform === "windows";
-      setVersion("1.5.6");
-      setBuildNumber("156");
+      setVersion("1.5.7");
+      setBuildNumber("157");
       setFileName(isWin ? "SentinelAgentSetup.exe" : "SentinelAgent.apk");
-      setFileSizeBytes(isWin ? "202707972" : "4760482");
-      setFileSizeLabel(isWin ? "193.3 MB (202,707,972 bytes)" : "4.5 MB (4,760,482 bytes)");
+      setFileSizeBytes(isWin ? "202709317" : "4760486");
+      setFileSizeLabel(isWin ? "193.3 MB (202,709,317 bytes)" : "4.5 MB (4,760,486 bytes)");
       setSha256(
         isWin
-          ? "ce50b9c8265f2a38685851a3244594c4001d9746b8550f869ecd7e154d31f40ab407a946f"
-          : "5bd1cdc78066fc2e3244594c4001d97464f05cbbffb78ba20299dc729a162751"
+          ? "0baeb1f6336fc0abd0148d55dbfc933e1e6b7a37f628818f239e3175137af378"
+          : "894048ca92acba638ba809656bcb2a84394859aebb6543bcc87d4446222a2008"
       );
       setSignatureInfo(
         isWin
-          ? "SHA-256 Verified · CI Build v1.5.6"
-          : "APK v2/v3 Signed · SHA-256 Verified · CI Build v1.5.6"
+          ? "SHA-256 Verified · CI Build v1.5.7"
+          : "APK v2/v3 Signed · SHA-256 Verified · CI Build v1.5.7"
       );
       setDownloadUrl(
         isWin
-          ? "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.6/SentinelAgentSetup.exe"
-          : "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.6/SentinelAgent.apk"
+          ? "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.7/SentinelAgentSetup.exe"
+          : "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.7/SentinelAgent.apk"
       );
     }
   }, [formPlatform, releases.windows, releases.android]);

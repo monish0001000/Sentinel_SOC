@@ -27,27 +27,27 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
 const WINDOWS_RELEASE = {
-  version: "1.5.6",
-  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, Live Screen Monitoring + Telegram + Raw IPv4 PCAPNG)",
+  version: "1.5.7",
+  compatibility: "Windows 10 / Windows 11 (x64, self-contained .NET 8, Smooth Live Stream + Instant One-Shot Screenshot + Raw IPv4 PCAPNG)",
   fileName: "SentinelAgentSetup.exe",
-  fileSize: "193.3 MB (202,707,972 bytes)",
-  sha256: "ce50b9c8265f2a38685851a3244594c4001d9746b8550f869ecd7e154d31f40ab407a946f",
+  fileSize: "193.3 MB (202,709,317 bytes)",
+  sha256: "0baeb1f6336fc0abd0148d55dbfc933e1e6b7a37f628818f239e3175137af378",
   downloadUrl:
     import.meta.env.VITE_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.6/SentinelAgentSetup.exe",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.6",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.7/SentinelAgentSetup.exe",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.7",
 };
 
 const ANDROID_RELEASE = {
-  version: "1.5.6",
-  compatibility: "Android 8.0+ (Clean Re-Enroll, Default HOME Launcher, MediaProjection Monitor & Telegram)",
+  version: "1.5.7",
+  compatibility: "Android 8.0+ (One-Time Consent Cache, Smooth Live Stream, Always-On Screenshot & Telegram)",
   fileName: "SentinelAgent.apk",
-  fileSize: "4.5 MB (4,760,482 bytes)",
-  sha256: "5bd1cdc78066fc2e3244594c4001d97464f05cbbffb78ba20299dc729a162751",
+  fileSize: "4.5 MB (4,760,486 bytes)",
+  sha256: "894048ca92acba638ba809656bcb2a84394859aebb6543bcc87d4446222a2008",
   downloadUrl:
     import.meta.env.VITE_ANDROID_AGENT_DOWNLOAD_URL ||
-    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.6/SentinelAgent.apk",
-  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.6",
+    "https://github.com/monish0001000/Sentinel_SOC/releases/download/v1.5.7/SentinelAgent.apk",
+  releasesPageUrl: "https://github.com/monish0001000/Sentinel_SOC/releases/tag/v1.5.7",
 };
 
 const ConnectEndpointPage = () => {
