@@ -1,60 +1,86 @@
-import { useState } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { useState, useEffect } from "react";
+import { useNavigate, Link, useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Shield, Lock, User, AlertTriangle, Eye, EyeOff } from "lucide-react";
+import { Shield, Lock, Mail, AlertTriangle, Eye, EyeOff, Info, UserPlus, LogIn } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { CyberBackground } from "@/components/ui/CyberBackground";
 import { useToast } from "@/hooks/use-toast";
+import { AuthPersistenceMode, mapFirebaseAuthError, useAuth } from "@/context/AuthContext";
 
 const Login = () => {
-  const [username, setUsername] = useState("");
+  const [searchParams] = useSearchParams();
+  const [mode, setMode] = useState<"signin" | "register">("signin");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [persistenceChoice, setPersistenceChoice] = useState<AuthPersistenceMode>("local");
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const navigate = useNavigate();
   const { toast } = useToast();
+  const { user, isConfigured, signIn, register, sessionExpiredReason, clearExpiredReason } = useAuth();
+  const isIdleExpired = searchParams.get("reason") === "idle_timeout" || sessionExpiredReason === "idle_timeout";
 
-  const handleLogin = async (e: React.FormEvent) => {
+  useEffect(() => {
+    if (isConfigured && user) {
+      navigate("/dashboard", { replace: true });
+    }
+  }, [isConfigured, user, navigate]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsLoading(true);
+    setErrorBanner(null);
 
-    try {
-      const formData = new URLSearchParams();
-      formData.append('username', username);
-      formData.append('password', password);
-
-      // We are mapping email input to 'username' field of OAuth2 form
-      // Simplification: In auth.py we defined users by 'username' (admin, analyst). 
-      // The UI Input currently asks for "Email Address" but placeholder is analyst@...
-      // Let's assume the user types 'admin' or 'analyst' OR we handle the mapping.
-      // For this phase, let's just send the value of 'email' state as 'username'.
-
-      const res = await fetch("http://localhost:8000/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: formData,
+    if (!isConfigured) {
+      const msg =
+        "Cloud authentication is not configured in this hosted build. Set VITE_FIREBASE_* environment variables and rebuild.";
+      setErrorBanner(msg);
+      toast({
+        title: "Authentication Unavailable",
+        description: msg,
+        variant: "destructive",
       });
+      return;
+    }
 
-      if (!res.ok) {
-        throw new Error("Invalid credentials");
+    if (!email.trim() || !password) {
+      setErrorBanner("Enter both your email address and password.");
+      return;
+    }
+
+    if (mode === "register") {
+      if (password.length < 8) {
+        setErrorBanner("Password must be at least 8 characters long.");
+        return;
       }
+      if (password !== confirmPassword) {
+        setErrorBanner("Passwords do not match.");
+        return;
+      }
+    }
 
-      const data = await res.json();
-      localStorage.setItem("sentinel_token", data.access_token);
-      localStorage.setItem("sentinel_role", data.role);
+    setIsLoading(true);
+    try {
+      clearExpiredReason();
+      const authedUser =
+        mode === "signin"
+          ? await signIn(email.trim(), password, persistenceChoice)
+          : await register(email.trim(), password);
 
       toast({
-        title: "Access Granted",
-        description: `Welcome back, ${data.role.toUpperCase()}`,
+        title: mode === "signin" ? "Access Granted" : "Account Created",
+        description: `Signed in as ${authedUser.email || authedUser.uid}`,
       });
-      navigate("/dashboard");
-
-    } catch (err) {
+      navigate("/dashboard", { replace: true });
+    } catch (err: unknown) {
+      const friendly = mapFirebaseAuthError(err);
+      setErrorBanner(friendly);
       toast({
-        title: "Authentication Failed",
-        description: "Invalid username or password.",
+        title: mode === "signin" ? "Authentication Failed" : "Registration Failed",
+        description: friendly,
         variant: "destructive",
       });
     } finally {
@@ -63,61 +89,123 @@ const Login = () => {
   };
 
   return (
-    <div className="relative min-h-screen flex items-center justify-center px-6">
+    <div className="relative min-h-screen flex items-center justify-center px-6 py-10">
       <CyberBackground />
 
       <motion.div
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
-        transition={{ duration: 0.5 }}
+        transition={{ duration: 0.4 }}
         className="relative z-10 w-full max-w-md"
       >
-        {/* Login Card */}
-        <div className="cyber-border bg-card/80 backdrop-blur-xl rounded-lg p-8">
-          {/* Header */}
-          <div className="text-center mb-8">
+        <div className="cyber-border bg-card/90 backdrop-blur-xl rounded-xl p-8">
+          <div className="text-center mb-6">
             <motion.div
-              initial={{ scale: 0 }}
-              animate={{ scale: 1 }}
-              transition={{ delay: 0.2, type: "spring" }}
-              className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 mb-4"
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ delay: 0.15, type: "spring" }}
+              className="inline-block mb-4"
             >
-              <Shield className="w-8 h-8 text-primary" />
+              <img
+                src="/sentinel-logo.png"
+                alt="Sentinel SOC Logo"
+                className="w-24 h-24 object-contain mx-auto drop-shadow-md"
+              />
             </motion.div>
-            <h1 className="text-2xl font-bold text-foreground">Secure Access</h1>
+            <h1 className="text-2xl font-bold text-foreground">
+              {mode === "signin" ? "Secure Access" : "Create Operator Account"}
+            </h1>
             <p className="text-muted-foreground text-sm mt-2">
-              Enter your credentials to access the SOC dashboard
+              {mode === "signin"
+                ? "Sign in with your Sentinel SOC operator account"
+                : "Register an operator account for Sentinel SOC"}
             </p>
           </div>
 
-          {/* Security Notice */}
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.3 }}
-            className="flex items-start gap-3 p-3 rounded-md bg-warning/10 border border-warning/20 mb-6"
-          >
-            <AlertTriangle className="w-5 h-5 text-warning flex-shrink-0 mt-0.5" />
-            <p className="text-xs text-warning/80">
-              This system is for authorized personnel only. All access attempts are monitored and logged.
-            </p>
-          </motion.div>
+          {isConfigured && (
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-muted/60 border border-border mb-5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("signin");
+                  setErrorBanner(null);
+                }}
+                className={`flex items-center justify-center gap-1.5 py-2 rounded-md text-xs font-semibold transition-colors ${
+                  mode === "signin"
+                    ? "bg-card text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("register");
+                  setErrorBanner(null);
+                }}
+                className={`flex items-center justify-center gap-1.5 py-2 rounded-md text-xs font-semibold transition-colors ${
+                  mode === "register"
+                    ? "bg-card text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                Register
+              </button>
+            </div>
+          )}
 
-          {/* Form */}
-          <form onSubmit={handleLogin} className="space-y-5">
+          {!isConfigured ? (
+            <div className="flex items-start gap-3 p-3.5 rounded-md bg-destructive/10 border border-destructive/25 mb-6">
+              <Info className="w-5 h-5 text-destructive flex-shrink-0 mt-0.5" />
+              <div className="text-xs text-foreground/85 space-y-1">
+                <p className="font-semibold text-destructive">
+                  Authentication Service Not Configured
+                </p>
+                <p className="text-muted-foreground leading-relaxed">
+                  This hosted build does not have backend configuration variables set for operator authentication.
+                </p>
+              </div>
+            </div>
+          ) : errorBanner ? (
+            <div className="flex items-start gap-3 p-3 rounded-md bg-destructive/10 border border-destructive/25 mb-5">
+              <AlertTriangle className="w-4 h-4 text-destructive flex-shrink-0 mt-0.5" />
+              <p className="text-xs text-destructive leading-relaxed">{errorBanner}</p>
+            </div>
+          ) : isIdleExpired ? (
+            <div className="flex items-start gap-3 p-3 rounded-md bg-warning/15 border border-warning/30 mb-5">
+              <AlertTriangle className="w-5 h-5 text-warning flex-shrink-0 mt-0.5" />
+              <p className="text-xs text-foreground">
+                Your session expired automatically due to inactivity timeout. Sign in again to resume.
+              </p>
+            </div>
+          ) : (
+            <div className="flex items-start gap-3 p-3 rounded-md bg-warning/10 border border-warning/20 mb-5">
+              <AlertTriangle className="w-5 h-5 text-warning flex-shrink-0 mt-0.5" />
+              <p className="text-xs text-foreground/80">
+                Authorized personnel only. Protected by encrypted session auth &amp; inactivity auto-lock.
+              </p>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-2">
-              <Label htmlFor="username" className="text-sm text-muted-foreground">
-                Username
+              <Label htmlFor="email" className="text-sm text-muted-foreground">
+                Email Address
               </Label>
               <div className="relative">
-                <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                 <Input
-                  id="username"
-                  type="text"
-                  placeholder="admin"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  className="pl-10 bg-background/50 border-border focus:border-primary focus:ring-primary/20"
+                  id="email"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="analyst@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  disabled={!isConfigured || isLoading}
+                  className="pl-10 bg-background/60 border-border focus:border-primary focus:ring-primary/20"
                 />
               </div>
             </div>
@@ -131,14 +219,18 @@ const Login = () => {
                 <Input
                   id="password"
                   type={showPassword ? "text" : "password"}
+                  autoComplete={mode === "signin" ? "current-password" : "new-password"}
                   placeholder="••••••••••••"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="pl-10 pr-10 bg-background/50 border-border focus:border-primary focus:ring-primary/20"
+                  disabled={!isConfigured || isLoading}
+                  className="pl-10 pr-10 bg-background/60 border-border focus:border-primary focus:ring-primary/20"
                 />
                 <button
                   type="button"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
                   onClick={() => setShowPassword(!showPassword)}
+                  disabled={!isConfigured}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -146,10 +238,46 @@ const Login = () => {
               </div>
             </div>
 
+            {mode === "register" && (
+              <div className="space-y-2">
+                <Label htmlFor="confirmPassword" className="text-sm text-muted-foreground">
+                  Confirm Password
+                </Label>
+                <div className="relative">
+                  <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                  <Input
+                    id="confirmPassword"
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="new-password"
+                    placeholder="••••••••••••"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    disabled={!isConfigured || isLoading}
+                    className="pl-10 bg-background/60 border-border focus:border-primary focus:ring-primary/20"
+                  />
+                </div>
+              </div>
+            )}
+
+            {mode === "signin" && isConfigured && (
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <label htmlFor="persistence-mode">Session Persistence</label>
+                <select
+                  id="persistence-mode"
+                  value={persistenceChoice}
+                  onChange={(e) => setPersistenceChoice(e.target.value as AuthPersistenceMode)}
+                  className="h-8 px-2 rounded border border-border bg-background text-foreground text-xs"
+                >
+                  <option value="local">Standard (idle auto-logout)</option>
+                  <option value="session">Strict (clear on tab/browser close)</option>
+                </select>
+              </div>
+            )}
+
             <Button
               type="submit"
-              className="w-full glow-cyan"
-              disabled={isLoading}
+              className="w-full"
+              disabled={!isConfigured || isLoading}
             >
               {isLoading ? (
                 <motion.div
@@ -158,13 +286,16 @@ const Login = () => {
                 >
                   <Shield className="w-4 h-4" />
                 </motion.div>
+              ) : !isConfigured ? (
+                "Authentication Unavailable"
+              ) : mode === "signin" ? (
+                "Sign In"
               ) : (
-                "Authenticate"
+                "Create Operator Account"
               )}
             </Button>
           </form>
 
-          {/* Footer */}
           <div className="mt-6 text-center">
             <Link
               to="/"
@@ -175,15 +306,20 @@ const Login = () => {
           </div>
         </div>
 
-        {/* Connection Status */}
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          transition={{ delay: 0.5 }}
+          transition={{ delay: 0.35 }}
           className="mt-4 flex items-center justify-center gap-2 text-xs text-muted-foreground"
         >
-          <span className="w-2 h-2 rounded-full bg-success animate-pulse" />
-          Secure connection established (TLS 1.3)
+          <span
+            className={`w-2 h-2 rounded-full ${
+              isConfigured ? "bg-success animate-pulse" : "bg-warning"
+            }`}
+          />
+          {isConfigured
+            ? "Sentinel Authentication ready"
+            : "Authentication preview mode"}
         </motion.div>
       </motion.div>
     </div>
