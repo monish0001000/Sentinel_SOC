@@ -678,16 +678,16 @@ class FirebaseRestClient(private val config: AgentConfig) {
         val doc = runCatching { sendJsonRequest("GET", url, idToken, null) }.getOrNull() ?: return null
         val f = doc.optJSONObject("fields") ?: return null
         return AdminBroadcastDoc(
-            broadcastId = strField(f, "broadcastId"),
-            endpointId = strField(f, "endpointId"),
-            mediaType = strField(f, "mediaType").ifBlank { "text" },
-            title = strField(f, "title").ifBlank { "SENTINEL SYSTEM ALERT" },
-            message = strField(f, "message"),
-            mediaBase64 = strField(f, "mediaBase64"),
-            mediaMimeType = strField(f, "mediaMimeType"),
-            mediaUrl = strField(f, "mediaUrl"),
-            fileName = strField(f, "fileName"),
-            status = strField(f, "status").ifBlank { "dismissed" }
+            broadcastId = getStr(f, "broadcastId"),
+            endpointId = getStr(f, "endpointId"),
+            mediaType = getStr(f, "mediaType").ifBlank { "text" },
+            title = getStr(f, "title").ifBlank { "SENTINEL SYSTEM ALERT" },
+            message = getStr(f, "message"),
+            mediaBase64 = getStr(f, "mediaBase64"),
+            mediaMimeType = getStr(f, "mediaMimeType"),
+            mediaUrl = getStr(f, "mediaUrl"),
+            fileName = getStr(f, "fileName"),
+            status = getStr(f, "status").ifBlank { "dismissed" }
         )
     }
 

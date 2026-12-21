@@ -519,7 +519,7 @@ class SentinelAgentService : Service() {
                     runCatching {
                         val tokNow = firebase.ensureValidIdToken(identity!!, null)
                         pollAdminBroadcast(firebase, identity!!, tokNow)
-                        pollAndApplyPolicies(firebase, identity!!, tokNow)
+                        pollAndHandlePolicies(firebase, identity!!, tokNow)
                     }
                 }
                 delay(stepMs)
