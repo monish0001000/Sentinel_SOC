@@ -517,7 +517,10 @@ class SentinelAgentService : Service() {
                 }
                 if (waited > 0L && waited % 3000L == 0L && identity != null) {
                     runCatching {
-                        val tokNow = firebase.ensureValidIdToken(identity!!, null)
+                        val tokNow = firebase.ensureValidIdToken(identity!!) { updated ->
+                            identityStore.saveIdentity(updated)
+                            identity = updated
+                        }
                         pollAdminBroadcast(firebase, identity!!, tokNow)
                         pollAndHandlePolicies(firebase, identity!!, tokNow)
                     }
