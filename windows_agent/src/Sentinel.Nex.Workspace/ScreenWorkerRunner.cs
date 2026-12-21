@@ -29,9 +29,6 @@ internal static class ScreenWorkerRunner
             return;
         }
 
-        using var indicator = CreateIndicatorForm();
-        indicator.Show();
-
         var lastLiveCapture = DateTimeOffset.MinValue;
         var lastPeriodicCapture = DateTimeOffset.UtcNow;
         var seq = 0;
@@ -52,7 +49,7 @@ internal static class ScreenWorkerRunner
             }
 
             var periodicDue = (now - lastPeriodicCapture).TotalSeconds >= intervalSec;
-            var liveDue = (now - lastLiveCapture).TotalMilliseconds >= 1200;
+            var liveDue = (now - lastLiveCapture).TotalMilliseconds >= 350;
 
             if (liveDue || onDemandRequested || periodicDue)
             {
@@ -61,7 +58,7 @@ internal static class ScreenWorkerRunner
                     using var screenBmp = CapturePrimaryScreen();
                     if (screenBmp != null)
                     {
-                        if (liveDue)
+                        if (liveDue || onDemandRequested)
                         {
                             seq++;
                             WriteLiveFrame(jobDir, screenBmp, cfg.SessionId, seq);
@@ -85,10 +82,22 @@ internal static class ScreenWorkerRunner
                 }
             }
 
-            Thread.Sleep(250);
+            Thread.Sleep(100);
         }
+    }
 
-        indicator.Close();
+    public static void CaptureOnce(string jobDir)
+    {
+        Directory.CreateDirectory(jobDir);
+        var pendingDir = Path.Combine(jobDir, "pending_screenshots");
+        Directory.CreateDirectory(pendingDir);
+        var cfg = ReadConfig(jobDir);
+        using var screenBmp = CapturePrimaryScreen();
+        if (screenBmp == null) return;
+        var now = DateTimeOffset.UtcNow;
+        var seq = (int)(now.ToUnixTimeMilliseconds() % 1_000_000);
+        WriteLiveFrame(jobDir, screenBmp, string.IsNullOrWhiteSpace(cfg.SessionId) ? "oneshot" : cfg.SessionId, seq);
+        WritePendingScreenshot(pendingDir, screenBmp, now, "on_demand");
     }
 
     private static Form CreateIndicatorForm()

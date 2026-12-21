@@ -103,7 +103,6 @@ class AndroidScreenMonitorManager(private val context: Context) {
         val clamped = intervalSeconds.coerceIn(3, 300)
         val sessionId = UUID.randomUUID().toString().replace("-", "").take(12)
 
-        stopCaptureObjectsOnly()
         seq = 0
         lastPeriodicMs = System.currentTimeMillis()
         lastLiveFrameMs = 0L
@@ -119,13 +118,23 @@ class AndroidScreenMonitorManager(private val context: Context) {
             lastError = null
         )
 
+        if (mediaProjection != null && virtualDisplay != null) {
+            return true to "Screen monitoring session $sessionId active immediately using existing permission."
+        }
         launchConsentPrompt()
-        return true to "Screen monitoring session $sessionId started; waiting for user MediaProjection consent."
+        return true to "Screen monitoring session $sessionId started."
     }
 
     fun requestCaptureNow(): Pair<Boolean, String> {
-        if (!state.active) return false to "Screen monitoring session is not active."
-        if (mediaProjection == null) return false to "Waiting for user MediaProjection screen-sharing consent."
+        if (mediaProjection == null) {
+            // If permission hasn't been granted yet in this process, request once; otherwise capture immediately
+            if (!state.active) {
+                state = state.copy(active = true, sessionId = state.sessionId.ifBlank { "snap_${System.currentTimeMillis()}" })
+            }
+            captureNowFlag.set(true)
+            launchConsentPrompt()
+            return true to "One-time screen capture permission requested for screenshot."
+        }
         captureNowFlag.set(true)
         return true to "On-demand screenshot requested."
     }
@@ -138,7 +147,7 @@ class AndroidScreenMonitorManager(private val context: Context) {
         )
         captureNowFlag.set(false)
         telegramQueue.clear()
-        stopCaptureObjectsOnly()
+        // Keep mediaProjection/virtualDisplay cached so user isn't re-prompted on next start or screenshot
         cancelConsentNotification()
         return true to "Screen monitoring stopped."
     }
@@ -201,24 +210,24 @@ class AndroidScreenMonitorManager(private val context: Context) {
             reader.setOnImageAvailableListener({ r ->
                 val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
                 try {
-                    if (!state.active) return@setOnImageAvailableListener
+                    if (!state.active && !captureNowFlag.get()) return@setOnImageAvailableListener
                     val nowMs = System.currentTimeMillis()
                     val onDemand = captureNowFlag.getAndSet(false)
-                    val periodicDue = (nowMs - lastPeriodicMs) >= state.intervalSeconds * 1000L
-                    val liveDue = (nowMs - lastLiveFrameMs) >= 1200L
+                    val periodicDue = state.active && (nowMs - lastPeriodicMs) >= state.intervalSeconds * 1000L
+                    val liveDue = state.active && (nowMs - lastLiveFrameMs) >= 450L
 
                     if (!onDemand && !periodicDue && !liveDue) return@setOnImageAvailableListener
 
                     val bmp = imageToBitmap(img, w, h) ?: return@setOnImageAvailableListener
                     try {
-                        if (liveDue) {
+                        if (liveDue || onDemand) {
                             lastLiveFrameMs = nowMs
                             val liveBytes = compressBitmap(bmp, 680, 48)
                             if (liveBytes.size <= 650_000) {
                                 lastUploadedBytes = liveBytes
                                 seq++
                                 val curSeq = seq
-                                val curSession = state.sessionId
+                                val curSession = state.sessionId.ifBlank { "oneshot" }
                                 streamExecutor.execute {
                                     uploadLiveFrameSafe(firebase, identityProvider, tokenProvider, curSession, curSeq, liveBytes, w, h)
                                 }

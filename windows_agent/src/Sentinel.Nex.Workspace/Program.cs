@@ -13,6 +13,7 @@ internal static class Program
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "SentinelSOC", "nex_workspace", "workspace_state.json");
         string? screenWorkerDir = null;
+        string? captureOnceDir = null;
 
         for (int i = 0; i < args.Length - 1; i++)
         {
@@ -24,6 +25,16 @@ internal static class Program
             {
                 screenWorkerDir = args[i + 1];
             }
+            else if (string.Equals(args[i], "--capture-once", StringComparison.OrdinalIgnoreCase))
+            {
+                captureOnceDir = args[i + 1];
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(captureOnceDir))
+        {
+            ScreenWorkerRunner.CaptureOnce(captureOnceDir);
+            return;
         }
 
         if (!string.IsNullOrWhiteSpace(screenWorkerDir))

@@ -324,7 +324,7 @@ export const EndpointMonitorPage = () => {
             <Button
               variant="outline"
               onClick={handleCaptureNow}
-              disabled={busy !== null || !isMonitoring || Boolean(endpoint.revoked)}
+              disabled={busy !== null || Boolean(endpoint.revoked)}
               className="gap-1.5"
             >
               <Camera className="w-4 h-4" />
@@ -359,7 +359,7 @@ export const EndpointMonitorPage = () => {
               <Monitor className="w-4 h-4 text-primary" />
               Live Screen Stream
             </h2>
-            {liveFrame && isMonitoring && (
+            {liveFrame && (
               <span className="font-mono text-muted-foreground">
                 {liveFrame.width}×{liveFrame.height} · Frame #{liveFrame.seq} ·{" "}
                 {liveFrame.updatedAt.toLocaleTimeString()}
@@ -368,7 +368,7 @@ export const EndpointMonitorPage = () => {
           </div>
 
           <div className="rounded-xl bg-[#0B1120] border border-border/60 min-h-[380px] flex items-center justify-center overflow-hidden">
-            {isMonitoring && liveFrame?.frameBase64 ? (
+            {liveFrame?.frameBase64 ? (
               <img
                 src={`data:image/jpeg;base64,${liveFrame.frameBase64}`}
                 alt={`Live screen of ${endpoint.hostname}`}
@@ -380,17 +380,16 @@ export const EndpointMonitorPage = () => {
                   <>
                     <RefreshCw className="w-7 h-7 mx-auto animate-spin text-sky-400" />
                     <p className="font-semibold text-slate-200">
-                      {isAndroid
-                        ? "Waiting for user MediaProjection screen-sharing consent on Android..."
-                        : "Starting interactive Windows desktop capture session..."}
+                      Connecting to {endpoint.hostname} screen stream...
                     </p>
                   </>
                 ) : (
                   <>
                     <Monitor className="w-8 h-8 mx-auto opacity-40" />
-                    <p className="font-semibold text-slate-200">Screen Monitoring Stopped</p>
+                    <p className="font-semibold text-slate-200">No Live Stream Active</p>
                     <p>
-                      Click <strong>START MONITORING</strong> above to view live frames and enable Telegram periodic/on-demand screenshots.
+                      Click <strong>START MONITORING</strong> for real-time live streaming, or click{" "}
+                      <strong>Capture Screenshot Now</strong> anytime for an instant screenshot.
                     </p>
                   </>
                 )}

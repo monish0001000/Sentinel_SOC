@@ -37,6 +37,7 @@ public sealed class WindowsScreenMonitorManager : IDisposable
     private int _workerPid;
     private int _lastUploadedSeq;
     private int _telegramWorkerRunning;
+    private volatile bool _oneShotPendingUpload;
     private string? _botToken;
     private string? _chatId;
 
@@ -151,18 +152,43 @@ public sealed class WindowsScreenMonitorManager : IDisposable
         }
     }
 
+    public bool HasPendingOneShot => _oneShotPendingUpload || !_telegramQueue.IsEmpty;
+
     public (bool Success, string Message) RequestCaptureNow()
     {
         lock (_stateLock)
         {
-            if (!State.Active)
-                return (false, "Screen monitoring is not active. Start a monitoring session first.");
-
             try
             {
                 Directory.CreateDirectory(_jobDir);
-                File.WriteAllText(Path.Combine(_jobDir, "capture_now.flag"), DateTimeOffset.UtcNow.ToString("O"));
-                return (true, "On-demand screenshot requested.");
+                Directory.CreateDirectory(_pendingDir);
+                Directory.CreateDirectory(_deliveringDir);
+
+                if (State.Active)
+                {
+                    File.WriteAllText(Path.Combine(_jobDir, "capture_now.flag"), DateTimeOffset.UtcNow.ToString("O"));
+                    return (true, "On-demand screenshot requested.");
+                }
+
+                // Allow standalone instant screenshot even when live stream is NOT active
+                var workspaceExe = ResolveWorkspaceExePath();
+                if (workspaceExe == null)
+                    return (false, "Sentinel.Nex.Workspace.exe not found for desktop screenshot capture.");
+
+                if (string.IsNullOrWhiteSpace(State.SessionId))
+                {
+                    State.SessionId = $"snap_{Guid.NewGuid():N}"[..12];
+                }
+
+                var (ok, _, msg) = LockWorkstationHelper.StartInteractiveProcess(
+                    workspaceExe,
+                    $"--capture-once \"{_jobDir}\"",
+                    _jobDir);
+                if (!ok)
+                    return (false, msg);
+
+                _oneShotPendingUpload = true;
+                return (true, "Standalone desktop screenshot captured; uploading to web console and Telegram.");
             }
             catch (Exception ex)
             {
@@ -178,9 +204,20 @@ public sealed class WindowsScreenMonitorManager : IDisposable
         string hostname,
         CancellationToken ct)
     {
-        if (!State.Active) return;
+        if (!State.Active && !_oneShotPendingUpload && _telegramQueue.IsEmpty) return;
 
-        EnsureWorkerRunning();
+        if (State.Active)
+        {
+            EnsureWorkerRunning();
+        }
+        else if (_oneShotPendingUpload)
+        {
+            // Give --capture-once a brief moment to flush live_frame.jpg & pending screenshot
+            for (int i = 0; i < 10 && !File.Exists(Path.Combine(_jobDir, "live_meta.json")); i++)
+            {
+                await Task.Delay(150, ct);
+            }
+        }
 
         // 1. Upload latest live frame independently (never blocked by Telegram)
         await UploadLatestLiveFrameAsync(firebase, identity, idToken, ct);
@@ -188,7 +225,12 @@ public sealed class WindowsScreenMonitorManager : IDisposable
         // 2. Ingest pending periodic/on-demand screenshots and dispatch background Telegram worker
         await IngestPendingScreenshotsAsync(firebase, identity, idToken, ct);
 
-        if (Interlocked.CompareExchange(ref _telegramWorkerRunning, 1, 0) == 0)
+        if (!State.Active)
+        {
+            _oneShotPendingUpload = false;
+        }
+
+        if (!_telegramQueue.IsEmpty && Interlocked.CompareExchange(ref _telegramWorkerRunning, 1, 0) == 0)
         {
             _ = Task.Run(() => DrainTelegramQueueAsync(firebase, identity, idToken, hostname, ct), ct);
         }
@@ -305,7 +347,7 @@ public sealed class WindowsScreenMonitorManager : IDisposable
 
         foreach (var file in files)
         {
-            if (!State.Active) break;
+            if (!State.Active && !_oneShotPendingUpload) break;
             try
             {
                 var name = Path.GetFileNameWithoutExtension(file);
@@ -352,7 +394,7 @@ public sealed class WindowsScreenMonitorManager : IDisposable
     {
         try
         {
-            while (State.Active && _telegramQueue.TryDequeue(out var item))
+            while ((State.Active || !_telegramQueue.IsEmpty) && _telegramQueue.TryDequeue(out var item))
             {
                 await DeliverOneWithRetryAsync(firebase, identity, idToken, hostname, item, ct);
                 TryDeleteFile(item.FilePath);

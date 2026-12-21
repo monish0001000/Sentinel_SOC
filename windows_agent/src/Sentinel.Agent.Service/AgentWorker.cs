@@ -335,18 +335,20 @@ public sealed class AgentWorker : BackgroundService
 
             screenMonitor.UpdateTelegramCredentials(identity.TelegramBotToken, identity.TelegramChatId);
             var waitSeconds = Math.Max(15, config.HeartbeatIntervalSeconds);
-            if (screenMonitor.State.Active)
+            if (screenMonitor.State.Active || screenMonitor.HasPendingOneShot)
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 var tickCount = 0;
-                while (sw.Elapsed.TotalSeconds < waitSeconds && screenMonitor.State.Active && !stoppingToken.IsCancellationRequested)
+                while (sw.Elapsed.TotalSeconds < waitSeconds &&
+                       (screenMonitor.State.Active || screenMonitor.HasPendingOneShot) &&
+                       !stoppingToken.IsCancellationRequested)
                 {
                     try
                     {
                         var tok = await firebase.EnsureValidIdTokenAsync(identity, null, stoppingToken);
                         await screenMonitor.TickAsync(firebase, identity, tok, Environment.MachineName, stoppingToken);
                         tickCount++;
-                        if (tickCount % 2 == 0)
+                        if (tickCount % 5 == 0)
                         {
                             await PollAndApplyPoliciesAsync(
                                 firebase, firewallManager, telemetryCollector, fimMonitor, secMonitor, identityStore,
@@ -358,12 +360,37 @@ public sealed class AgentWorker : BackgroundService
                     {
                         _logger.LogDebug(ex, "Screen monitor fast-tick warning");
                     }
-                    await Task.Delay(TimeSpan.FromMilliseconds(1500), stoppingToken);
+                    await Task.Delay(TimeSpan.FromMilliseconds(400), stoppingToken);
                 }
             }
             else
             {
-                await Task.Delay(TimeSpan.FromSeconds(waitSeconds), stoppingToken);
+                // Fast command-poll loop (every 3s) so Start Monitoring / Capture Screenshot Now respond immediately
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (sw.Elapsed.TotalSeconds < waitSeconds &&
+                       !screenMonitor.State.Active &&
+                       !screenMonitor.HasPendingOneShot &&
+                       !stoppingToken.IsCancellationRequested)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(3), stoppingToken);
+                    if (stoppingToken.IsCancellationRequested) break;
+                    try
+                    {
+                        var tok = await firebase.EnsureValidIdTokenAsync(identity, null, stoppingToken);
+                        await PollAndApplyPoliciesAsync(
+                            firebase, firewallManager, telemetryCollector, fimMonitor, secMonitor, identityStore,
+                            identity, tok, queueStore, config, stoppingToken);
+                        if (screenMonitor.State.Active || screenMonitor.HasPendingOneShot)
+                        {
+                            await screenMonitor.TickAsync(firebase, identity, tok, Environment.MachineName, stoppingToken);
+                            break;
+                        }
+                    }
+                    catch
+                    {
+                        // Non-fatal fast poll error; full heartbeat retry handles offline state
+                    }
+                }
             }
         }
 
